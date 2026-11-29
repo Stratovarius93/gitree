@@ -73,7 +73,7 @@ func TestResetImpact(t *testing.T)      // clone; 2 commits pushed + 1 local; Re
 - [ ] **Step 1: Failing tests**
 
 ```go
-func TestMenuRevertResetItems(t *testing.T) // ctx{Current:"main",InHistory:true} → keys include "v","s" after "T"; IsHead → "v" but no "s"; InHistory false → neither; Current "" → neither; merge commit label "Revert merge (keep main side)"
+func TestMenuRevertResetItems(t *testing.T) // ctx{Current:"main",InHistory:true} → keys include "v","s" after "T"; IsHead → "v" but no "s"; InHistory false → neither; Current "" → neither; merge commit label "Revert merge (keep first parent)"
 func TestRevertFlow(t *testing.T)          // select 2nd commit, "x","v" → confirm "Revert <short> on main?"; "y" → HEAD subject "Revert \"second\""
 func TestResetChooserAndMixed(t *testing.T) // "x","s" → ModeMenu title "Reset main to <short>", keys s m h; "m" → confirm text with "2 commits leave the branch."; "y" → HEAD==target, flash "reset to <short> (mixed)"
 func TestResetWarnsPushed(t *testing.T)    // clone with pushed commits → confirm text ends with "... push will be refused afterwards (gitree never force-pushes)."
