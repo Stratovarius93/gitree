@@ -157,6 +157,8 @@ Branch menu:
 | `m` | Merge into the current branch | another branch, with a branch checked out |
 | `b` | Create branch here | always |
 | `t` / `T` | Create tag / annotated tag here | always |
+| `v` | Revert (`git revert`; a merge commit keeps the current branch's side) | the commit is in the checked-out branch's history |
+| `s` | Reset the current branch to here: soft, mixed or hard (warns when commits are already pushed; hard lists the changes it discards and asks twice) | the commit is an ancestor of the checked-out branch's tip |
 | `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
 | `r` | Rename | local branch |
 | `d` | Delete (`git branch -d`; asks again before `-D` if not merged) | local branch, not the checked-out one |
@@ -168,7 +170,8 @@ Branch menu:
 
 Commit menu (a row without branches): `c` check out (detached), `p`
 cherry-pick onto the current branch (not for merge commits), `b` create
-branch here, `t` / `T` create tag / annotated tag, `y` / `Y` copy hash /
+branch here, `t` / `T` create tag / annotated tag, `v` revert, `s` reset
+the current branch to here (as in the branch menu), `y` / `Y` copy hash /
 short hash, `M` copy message, `l` copy link to commit.
 
 ## Checkout

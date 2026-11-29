@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/Stratovarius93/gitree/internal/git"
@@ -322,8 +323,69 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		return m.askDeleteRemote(*l)
 	case ActTag, ActTagAnnotated:
 		return m.openTag(c.Hash, it.Action == ActTagAnnotated)
+	case ActRevert:
+		if err := m.precheck(); err != nil {
+			return m.refuse("revert", err), nil
+		}
+		hash, merge := c.Hash, len(c.Parents) > 1
+		return m.askConfirm("Confirm", "Revert "+short+" on "+cur+"?",
+			confirmAct("revert", "", onBranch(cur, func(r *git.Repo) error { return r.Revert(hash, merge) })))
+	case ActReset:
+		if busy, err := m.repo.InProgress(); err == nil && busy {
+			return m.refuse("reset", git.ErrInProgress), nil
+		}
+		m.menu.title = "Reset " + cur + " to " + short
+		m.menu.items = resetItems()
+		m.menu.sel, m.menu.off = 0, 0
+		m.mode = ModeMenu
+		return m, nil
+	case ActResetSoft:
+		return m.askReset(git.ResetSoft, c.Hash)
+	case ActResetMixed:
+		return m.askReset(git.ResetMixed, c.Hash)
+	case ActResetHard:
+		return m.askReset(git.ResetHard, c.Hash)
 	}
 	return m, nil
+}
+
+// maxLostFiles is how many files a hard reset's question lists.
+const maxLostFiles = 8
+
+// askReset asks before resetting the current branch to hash: how many
+// commits leave the branch, which of them are already pushed and, for hard,
+// which files lose their changes (then a second question).
+func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
+	cur, short := m.branch, shortHash(hash)
+	imp, err := m.repo.ResetImpact(hash)
+	if err != nil {
+		m.setStatus("action", "error: "+err.Error())
+		return m, nil
+	}
+	text := "Reset " + cur + " to " + short + " (" + string(mode) + ")? " + plural(imp.Leaving, "commit") + " leave the branch."
+	if imp.OnUpstream > 0 && imp.Upstream != "" {
+		text += " " + strconv.Itoa(imp.OnUpstream) + " of them are on " + imp.Upstream +
+			": push will be refused afterwards (gitree never force-pushes)."
+	}
+	run := func(m Model) (Model, tea.Cmd) {
+		return m, m.actRef("reset", cur, "reset to "+short+" ("+string(mode)+")", "",
+			onBranch(cur, func(r *git.Repo) error { return r.Reset(mode, hash) }))
+	}
+	if mode != git.ResetHard || len(imp.Lost) == 0 {
+		return m.askConfirm("Confirm", text, run)
+	}
+	text += "\n\nUncommitted changes to these files are lost:"
+	for i, f := range imp.Lost {
+		if i == maxLostFiles {
+			text += "\n  … and " + strconv.Itoa(len(imp.Lost)-maxLostFiles) + " more"
+			break
+		}
+		text += "\n  " + git.SanitizeLine(f)
+	}
+	return m.askConfirm("Confirm", text, func(m Model) (Model, tea.Cmd) {
+		nm, cmd := m.askConfirm("Discard changes", "Discard these changes for good?", run)
+		return nm.(Model), cmd
+	})
 }
 
 // openRename asks for the new name of the local branch name (at hash).

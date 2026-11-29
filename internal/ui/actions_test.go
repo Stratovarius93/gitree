@@ -625,3 +625,140 @@ func TestCopyLink(t *testing.T) {
 	m = press(t, m, "x", "l")
 	assert.Equal(t, "https://github.com/o/r/commit/"+m.selectedHash(), fs.copied[len(fs.copied)-1])
 }
+
+// undoRepo: first (a.txt=1) ← second (a.txt=2) ← third (b.txt) on main.
+func undoRepo(t *testing.T) (r *testutil.Repo, first, second, third string) {
+	r = testutil.NewRepo(t)
+	first = r.Commit("first", map[string]string{"a.txt": "1"})
+	second = r.Commit("second", map[string]string{"a.txt": "2"})
+	third = r.Commit("third", map[string]string{"b.txt": "1"})
+	return r, first, second, third
+}
+
+func TestRevertFlow(t *testing.T) {
+	r, _, second, _ := undoRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(second))
+	m = press(t, m, "x", "v")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Revert "+second[:7]+" on main?", m.confirm.text)
+	m = press(t, m, "y")
+	assert.Equal(t, `Revert "second"`, r.Git("log", "-1", "--format=%s"))
+	assert.Equal(t, headOf(r), m.selectedHash())
+}
+
+func TestRevertDirtyRefused(t *testing.T) {
+	r, _, second, _ := undoRepo(t)
+	writeFile(t, r, "a.txt", "dirty")
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(second))
+	before := headOf(r)
+	m = press(t, m, "x", "v")
+	require.Equal(t, ModeNotice, m.mode)
+	assert.Equal(t, "Can't revert", m.notice.title)
+	assert.Equal(t, before, headOf(r))
+}
+
+func TestResetChooserAndMixed(t *testing.T) {
+	r, first, _, _ := undoRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s")
+	require.Equal(t, ModeMenu, m.mode)
+	short := first[:7]
+	assert.Equal(t, "Reset main to "+short, m.menu.title)
+	assert.Equal(t, []string{"s", "m", "h"}, itemKeys(m.menu.items))
+	assert.Equal(t, 0, m.menu.sel)
+	assert.Equal(t, "Soft — keep changes staged", itemLabel(m.menu.items, "s"))
+	assert.Equal(t, "Mixed — keep changes unstaged", itemLabel(m.menu.items, "m"))
+	assert.Equal(t, "Hard — discard changes", itemLabel(m.menu.items, "h"))
+	assert.Contains(t, viewText(m), "Hard — discard changes")
+
+	m = press(t, m, "m")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Reset main to "+short+" (mixed)? 2 commits leave the branch.", m.confirm.text)
+	m = press(t, m, "y")
+	assert.Equal(t, first, headOf(r))
+	assert.Equal(t, "main", r.Git("branch", "--show-current"))
+	assert.Equal(t, "reset to "+short+" (mixed)", m.status)
+	assert.Contains(t, r.Git("status", "--porcelain"), "a.txt", "mixed keeps the changes unstaged")
+
+	// esc closes the chooser
+	r2, f2, _, _ := undoRepo(t)
+	m = selectWhere(t, loaded(t, r2), atHash(f2))
+	m = press(t, m, "x", "s", "esc")
+	assert.Equal(t, ModeList, m.mode)
+}
+
+func TestResetWarnsPushed(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	base := headOf(c)
+	c.Commit("one", map[string]string{"x": "1"})
+	c.Commit("two", map[string]string{"x": "2"})
+	c.Git("push", "-q")
+	c.Commit("three", map[string]string{"x": "3"})
+	m := loaded(t, c)
+	m = selectWhere(t, m, atHash(base))
+	m = press(t, m, "x", "s", "s")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Reset main to "+base[:7]+" (soft)? 3 commits leave the branch. 2 of them are on origin/main: push will be refused afterwards (gitree never force-pushes).", m.confirm.text)
+}
+
+func TestResetHardDirtyTwoConfirms(t *testing.T) {
+	r, first, _, third := undoRepo(t)
+	writeFile(t, r, "a.txt", "dirty")
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "h")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Contains(t, m.confirm.text, "Reset main to "+first[:7]+" (hard)? 2 commits leave the branch.")
+	assert.Contains(t, m.confirm.text, "a.txt")
+	m = press(t, m, "y")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Discard these changes for good?", m.confirm.text)
+	m = press(t, m, "n")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, third, headOf(r))
+	assert.Contains(t, r.Git("status", "--porcelain"), "a.txt")
+
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "h", "y", "y")
+	assert.Equal(t, first, headOf(r))
+	assert.Equal(t, "", r.Git("status", "--porcelain"))
+	assert.Equal(t, "reset to "+first[:7]+" (hard)", m.status)
+}
+
+func TestResetHardListsAtMostEight(t *testing.T) {
+	r := testutil.NewRepo(t)
+	files := map[string]string{}
+	for i := 0; i < 10; i++ {
+		files[fmt.Sprintf("f%d.txt", i)] = "1"
+	}
+	first := r.Commit("first", files)
+	r.Commit("second", map[string]string{"z": "1"})
+	for i := 0; i < 10; i++ {
+		writeFile(t, r, fmt.Sprintf("f%d.txt", i), "dirty")
+	}
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "h")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Contains(t, m.confirm.text, "f7.txt")
+	assert.NotContains(t, m.confirm.text, "f8.txt")
+	assert.Contains(t, m.confirm.text, "… and 2 more")
+}
+
+func TestResetBranchChanged(t *testing.T) {
+	r, first, _, _ := undoRepo(t)
+	r.Branch("other")
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "m")
+	require.Equal(t, ModeConfirm, m.mode)
+	r.Checkout("other")
+	before := headOf(r)
+	m = press(t, m, "y")
+	assert.Contains(t, m.status, "current branch is other, not main")
+	assert.Equal(t, before, headOf(r))
+	assert.Equal(t, before, r.Git("rev-parse", "main"))
+}

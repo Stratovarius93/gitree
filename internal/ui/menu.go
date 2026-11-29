@@ -39,6 +39,11 @@ const (
 	ActTag
 	ActTagAnnotated
 	ActCopyLink
+	ActRevert
+	ActReset
+	ActResetSoft
+	ActResetMixed
+	ActResetHard
 )
 
 // MenuItem is one line of the action menu; Separator items are a rule only.
@@ -53,12 +58,17 @@ type MenuItem struct {
 // branch ("" when HEAD is detached), origin's web address (nil when it is
 // not a known forge) and, for the chosen branch, whether a PR can be opened
 // for it (origin is GitHub and it has none) and the remote side it can
-// delete ("origin/x"; "" for none).
+// delete ("origin/x"; "" for none). InHistory says the row's commit is in
+// HEAD's history, IsHead that it is HEAD itself and Merge that it is a merge
+// commit (the branch menu has no commit of its own to ask).
 type MenuCtx struct {
 	Current   string
 	Web       *git.WebRemote
 	CanPR     bool
 	RemoteDel string
+	InHistory bool
+	IsHead    bool
+	Merge     bool
 }
 
 // menuGroups joins the non-empty groups with separators between them.
@@ -81,6 +91,33 @@ func tagItems() []MenuItem {
 	return []MenuItem{
 		{Key: "t", Label: "Create tag here", Action: ActTag},
 		{Key: "T", Label: "Create annotated tag here", Action: ActTagAnnotated},
+	}
+}
+
+// undoItems are the revert and reset items of both menus: revert when the
+// row's commit is in the checked-out branch's history (a merge commit keeps
+// the first-parent side), reset when it is a strict ancestor of HEAD.
+func undoItems(merge bool, ctx MenuCtx) []MenuItem {
+	if ctx.Current == "" || !ctx.InHistory {
+		return nil
+	}
+	label := "Revert"
+	if merge {
+		label = "Revert merge (keep " + ctx.Current + " side)"
+	}
+	items := []MenuItem{{Key: "v", Label: label, Action: ActRevert}}
+	if !ctx.IsHead {
+		items = append(items, MenuItem{Key: "s", Label: "Reset " + ctx.Current + " to here", Action: ActReset})
+	}
+	return items
+}
+
+// resetItems are the reset mode chooser.
+func resetItems() []MenuItem {
+	return []MenuItem{
+		{Key: "s", Label: "Soft — keep changes staged", Action: ActResetSoft},
+		{Key: "m", Label: "Mixed — keep changes unstaged", Action: ActResetMixed},
+		{Key: "h", Label: "Hard — discard changes", Action: ActResetHard},
 	}
 }
 
@@ -122,6 +159,7 @@ func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	}
 	change = append(change, MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch})
 	change = append(change, tagItems()...)
+	change = append(change, undoItems(ctx.Merge, ctx)...)
 	copies := []MenuItem{
 		{Key: "y", Label: "Copy branch name", Action: ActCopyBranch},
 		{Key: "h", Label: "Copy hash", Action: ActCopyHash},
@@ -149,6 +187,7 @@ func CommitMenu(c git.Commit, ctx MenuCtx) []MenuItem {
 	}
 	change = append(change, MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch})
 	change = append(change, tagItems()...)
+	change = append(change, undoItems(len(c.Parents) > 1, ctx)...)
 	copies := []MenuItem{
 		{Key: "y", Label: "Copy hash", Action: ActCopyHash},
 		{Key: "Y", Label: "Copy short hash", Action: ActCopyShortHash},
@@ -214,9 +253,15 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 	if m.acting {
 		return m, m.flash("action", statusBusy)
 	}
-	ctx := MenuCtx{Current: m.branch}
+	ctx := MenuCtx{Current: m.branch, Merge: len(r.Commit.Parents) > 1}
 	if web, ok := m.repo.Web("origin"); ok {
 		ctx.Web = &web
+	}
+	if ctx.Current != "" {
+		in, err := m.repo.InHistory(r.Commit.Hash)
+		ctx.InHistory = err == nil && in
+		head, err := m.repo.HeadHash()
+		ctx.IsHead = err == nil && head == r.Commit.Hash
 	}
 	m.menu = menuState{commit: *r.Commit, ctx: ctx}
 	switch bs := branchLabels(r.Labels); len(bs) {

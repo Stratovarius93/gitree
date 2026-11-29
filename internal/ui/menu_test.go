@@ -152,7 +152,7 @@ func TestMenuAskWhichBranch(t *testing.T) {
 	assert.Equal(t, ModeMenu, m.mode)
 	assert.Nil(t, m.menu.choices)
 	assert.Equal(t, second, m.menu.label.Name)
-	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(m.menu.items))
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "v", "s", "r", "d", "y", "h"}, itemKeys(m.menu.items))
 
 	m = press(t, m, "esc")
 	assert.Equal(t, ModeList, m.mode)
@@ -186,7 +186,7 @@ func TestMenuOnCommitAndWIP(t *testing.T) {
 	m = press(t, m, "x")
 	require.Equal(t, ModeMenu, m.mode)
 	assert.Nil(t, m.menu.label)
-	assert.Equal(t, []string{"c", "p", "b", "t", "T", "y", "Y", "M"}, itemKeys(m.menu.items))
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "v", "s", "y", "Y", "M"}, itemKeys(m.menu.items))
 	assert.Contains(t, viewText(m), "Cherry-pick onto main")
 }
 
@@ -280,4 +280,29 @@ func TestRemoteOnlyLabelDeleteKey(t *testing.T) {
 	// without a resolvable remote side there is nothing to delete
 	rem := Label{Name: "origin/x", Kind: LabelRemote, Remote: true}
 	assert.NotContains(t, itemKeys(BranchMenu(rem, MenuCtx{Current: "main"})), "d")
+}
+
+func TestMenuRevertResetItems(t *testing.T) {
+	c := git.Commit{Hash: "9b3bf3b0000000000000000000000000000000", Subject: "login form"}
+	l := Label{Name: "feature/login", Kind: LabelBranch, Local: true}
+	in := MenuCtx{Current: "main", InHistory: true}
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "v", "s", "y", "Y", "M"}, itemKeys(CommitMenu(c, in)))
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "v", "s", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, in)))
+	assert.Equal(t, "Revert", itemLabel(CommitMenu(c, in), "v"))
+	assert.Equal(t, "Reset main to here", itemLabel(CommitMenu(c, in), "s"))
+
+	head := MenuCtx{Current: "main", InHistory: true, IsHead: true}
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "v", "y", "Y", "M"}, itemKeys(CommitMenu(c, head)), "no reset to HEAD itself")
+	assert.Contains(t, itemKeys(BranchMenu(l, head)), "v")
+	assert.NotContains(t, itemKeys(BranchMenu(l, head)), "s")
+
+	for _, ctx := range []MenuCtx{{Current: "main"}, {InHistory: true}, {InHistory: true, IsHead: true}} {
+		for _, ks := range [][]string{itemKeys(CommitMenu(c, ctx)), itemKeys(BranchMenu(l, ctx))} {
+			assert.NotContains(t, ks, "v")
+			assert.NotContains(t, ks, "s")
+		}
+	}
+
+	merge := git.Commit{Hash: c.Hash, Parents: []string{"a1", "b2"}, Subject: "Merge x"}
+	assert.Equal(t, "Revert merge (keep main side)", itemLabel(CommitMenu(merge, in), "v"))
 }

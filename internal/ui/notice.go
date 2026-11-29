@@ -43,6 +43,7 @@ var errFetching = errors.New(statusFetching)
 var opTitles = map[string]string{
 	"pull": "Can't pull", "push": "Can't push", "checkout": "Can't check out",
 	"merge": "Can't merge", "cherry-pick": "Can't cherry-pick", "branch": "Can't create branch",
+	"revert": "Can't revert", "reset": "Can't reset",
 }
 
 // refusedBeforeGit reports whether err is a refusal made before git ran
