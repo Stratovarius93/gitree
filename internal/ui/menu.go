@@ -89,6 +89,7 @@ type menuState struct {
 	choices []Label
 	items   []MenuItem
 	sel     int
+	off     int // first visible line when the menu is taller than the terminal
 	// checkout: the chooser of the direct `c`; picking a branch asks to
 	// check it out instead of opening its menu.
 	checkout bool
@@ -103,11 +104,13 @@ type confirmState struct {
 	quit  bool // the quit question: answerable while an action runs
 }
 
-// inputState is the branch-name prompt (ModeInput) for "Create branch here".
+// inputState is a one-line text prompt (ModeInput). submit returns a non-empty
+// string to keep the dialog open showing that error.
 type inputState struct {
-	field textinput.Model
-	at    string // commit hash the branch is created at
-	err   string
+	field       textinput.Model
+	title, hint string
+	err         string
+	submit      func(m Model, value string) (Model, tea.Cmd, string)
 }
 
 // branchLabels are the labels of r that the branch menu applies to.
@@ -150,7 +153,7 @@ func (s *menuState) chooseBranch(l Label, current string) {
 	s.title = l.Name
 	s.choices = nil
 	s.items = BranchMenu(l, current)
-	s.sel = 0
+	s.sel, s.off = 0, 0
 }
 
 // menuLen is the number of selectable lines (choices or items).
@@ -159,6 +162,19 @@ func (s menuState) menuLen() int {
 		return len(s.choices)
 	}
 	return len(s.items)
+}
+
+// reveal moves off so the highlight is inside a window of vis lines.
+func (s *menuState) reveal(vis int) {
+	vis = max(vis, 1)
+	s.off = max(min(s.off, s.sel), s.sel-vis+1)
+	s.off = max(min(s.off, s.menuLen()-vis), 0)
+}
+
+// menuRows is how many item lines fit in the menu: the window minus the
+// " esc close" hint.
+func (m Model) menuRows() int {
+	return max(m.height-statusLines-2-1, 1)
 }
 
 // step moves the highlight by dir, skipping separators.
@@ -181,9 +197,11 @@ func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(msg, keys.Down):
 		m.menu.step(1)
+		m.menu.reveal(m.menuRows())
 		return m, nil
 	case key.Matches(msg, keys.Up):
 		m.menu.step(-1)
+		m.menu.reveal(m.menuRows())
 		return m, nil
 	}
 	if m.menu.choices != nil {
@@ -238,14 +256,16 @@ func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// openInput asks for the name of a branch to create at hash.
-func (m Model) openInput(hash string) (tea.Model, tea.Cmd) {
+// openInput opens a one-line prompt pre-filled with value (cursor at its end).
+func (m Model) openInput(title, prompt, value, hint string, submit func(Model, string) (Model, tea.Cmd, string)) (tea.Model, tea.Cmd) {
 	ti := textinput.New()
-	ti.Prompt = "name: "
+	ti.Prompt = prompt
 	ti.Cursor.SetMode(cursor.CursorStatic)
 	ti.Width = 40
+	ti.SetValue(value)
+	ti.CursorEnd()
 	ti.Focus()
-	m.input = inputState{field: ti, at: hash}
+	m.input = inputState{field: ti, title: title, hint: hint, submit: submit}
 	m.mode = ModeInput
 	return m, nil
 }
@@ -258,19 +278,15 @@ func (m Model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = ModeList
 		return m, nil
 	case key.Matches(msg, keys.Enter):
-		name := strings.TrimSpace(m.input.field.Value())
-		if !m.repo.ValidBranchName(name) {
-			m.input.err = "invalid branch name"
-			return m, nil
-		}
-		if m.repo.BranchExists(name) {
-			m.input.err = "branch already exists"
-			return m, nil
-		}
+		submit := m.input.submit
 		m.mode = ModeList
-		at := m.input.at
-		cmd := m.act("branch", name, at, func(r *git.Repo) error { return r.CreateBranch(name, at) })
-		return m, cmd
+		nm, cmd, errText := submit(m, m.input.field.Value())
+		if errText != "" {
+			nm.mode = ModeInput
+			nm.input.err = errText
+			return nm, nil
+		}
+		return nm, cmd
 	}
 	m.input.err = ""
 	var cmd tea.Cmd
@@ -328,6 +344,12 @@ func (m Model) dialogWindow() (floatWin, bool) {
 				content = append(content, " "+keyStyle.Render(padTo(it.Key, 1))+"  "+it.Label+" ")
 			}
 		}
+		if vis := m.menuRows(); len(content) > vis {
+			ms := m.menu
+			ms.reveal(vis)
+			content = content[ms.off : ms.off+vis]
+			sel -= ms.off
+		}
 		content = append(content, gray.Render(" esc close"))
 	case ModeConfirm:
 		title = m.confirm.title
@@ -339,12 +361,12 @@ func (m Model) dialogWindow() (floatWin, bool) {
 		title = m.notice.title
 		content = m.noticeContent(wrapW, m.height-statusLines-2)
 	case ModeInput:
-		title = "Create branch at " + shortHash(m.input.at)
+		title = m.input.title
 		content = append(content, " "+m.input.field.View()+" ")
 		if m.input.err != "" {
 			content = append(content, " "+lipgloss.NewStyle().Foreground(lipgloss.Color(colors.Red)).Render(m.input.err))
 		}
-		content = append(content, "", gray.Render(" enter create · esc cancel "))
+		content = append(content, "", gray.Render(m.input.hint))
 	default:
 		return floatWin{}, false
 	}

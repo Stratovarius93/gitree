@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 
 	"github.com/Stratovarius93/gitree/internal/git"
 	tea "github.com/charmbracelet/bubbletea"
@@ -252,7 +253,7 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		return m.askConfirm("Confirm", "Cherry-pick "+short+" → "+cur+"?",
 			confirmAct("cherry-pick", "", onBranch(cur, func(r *git.Repo) error { return r.CherryPick(c.Hash) })))
 	case ActCreateBranch:
-		return m.openInput(c.Hash)
+		return m.openCreateBranch(c.Hash)
 	case ActCopyBranch:
 		return m.copyText(l.Name)
 	case ActCopyHash:
@@ -272,4 +273,20 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		return m.openURL(l.PR.URL)
 	}
 	return m, nil
+}
+
+// openCreateBranch asks for the name of a branch to create at hash.
+func (m Model) openCreateBranch(hash string) (tea.Model, tea.Cmd) {
+	return m.openInput("Create branch at "+shortHash(hash), "name: ", "", " enter create · esc cancel ",
+		func(m Model, value string) (Model, tea.Cmd, string) {
+			name := strings.TrimSpace(value)
+			if !m.repo.ValidBranchName(name) {
+				return m, nil, "invalid branch name"
+			}
+			if m.repo.BranchExists(name) {
+				return m, nil, "branch already exists"
+			}
+			cmd := m.act("branch", name, hash, func(r *git.Repo) error { return r.CreateBranch(name, hash) })
+			return m, cmd, ""
+		})
 }

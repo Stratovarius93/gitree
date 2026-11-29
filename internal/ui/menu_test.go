@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"testing"
 
 	"github.com/Stratovarius93/gitree/internal/git"
@@ -131,4 +133,38 @@ func TestMenuOnCommitAndWIP(t *testing.T) {
 	assert.Nil(t, m.menu.label)
 	assert.Equal(t, []string{"c", "p", "b", "y", "Y", "M"}, itemKeys(m.menu.items))
 	assert.Contains(t, viewText(m), "Cherry-pick onto main")
+}
+
+func TestMenuScrollsToSelection(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", nil)
+	m := sized(loaded(t, r), 80, 12)
+	for i := 0; i < 40; i++ {
+		m.menu.items = append(m.menu.items, MenuItem{Key: "z", Label: fmt.Sprintf("item-%02d", i), Action: ActCopyHash})
+	}
+	m.menu.title = "t"
+	m.mode = ModeMenu
+	assert.Contains(t, viewText(m), "item-00")
+	for i := 0; i < 30; i++ {
+		m = press(t, m, "j")
+	}
+	v := viewText(m)
+	assert.Contains(t, v, "item-30")
+	assert.NotContains(t, v, "item-00")
+	assert.Contains(t, v, "esc close")
+}
+
+func TestInputPrefillAndError(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", nil)
+	m := sized(loaded(t, r), 80, 20)
+	var got string
+	nm, _ := m.openInput("T", "x: ", "abc", " h ", func(m Model, v string) (Model, tea.Cmd, string) {
+		got = v
+		return m, nil, "bad"
+	})
+	m = press(t, nm.(Model), "d", "enter")
+	assert.Equal(t, "abcd", got)
+	assert.Equal(t, ModeInput, m.mode)
+	assert.Contains(t, viewText(m), "bad")
 }

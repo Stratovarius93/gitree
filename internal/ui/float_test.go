@@ -37,7 +37,7 @@ func floatModes(t *testing.T, w, h int) map[string]Model {
 	out["help"] = press(t, base, "?")
 	c, _ := base.askConfirm("Merge", "Merge feature into main?", func(m Model) (Model, tea.Cmd) { return m, nil })
 	out["confirm"] = c.(Model)
-	in, _ := base.openInput(hash)
+	in, _ := base.openCreateBranch(hash)
 	out["input"] = in.(Model)
 	return out
 }
@@ -131,7 +131,7 @@ func TestShortTerminalKeepsDialogFooter(t *testing.T) {
 		win, ok := c.(Model).floatWindow()
 		require.True(t, ok, "h=%d", h)
 		assert.Contains(t, ansi.Strip(strings.Join(win.render(), "\n")), "y yes · n/esc no", "h=%d", h)
-		in, _ := base.openInput(hash)
+		in, _ := base.openCreateBranch(hash)
 		if h < 5 {
 			continue // one body line: the name field and its hint cannot both fit
 		}
