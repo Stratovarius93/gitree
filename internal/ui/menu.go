@@ -52,13 +52,13 @@ type MenuItem struct {
 // MenuCtx is what the menus depend on besides the row: the checked-out
 // branch ("" when HEAD is detached), origin's web address (nil when it is
 // not a known forge) and, for the chosen branch, whether a PR can be opened
-// for it (origin is GitHub and it has none) and whether it has a remote side
-// to delete.
+// for it (origin is GitHub and it has none) and the remote side it can
+// delete ("origin/x"; "" for none).
 type MenuCtx struct {
 	Current   string
 	Web       *git.WebRemote
 	CanPR     bool
-	RemoteDel bool
+	RemoteDel string
 }
 
 // menuGroups joins the non-empty groups with separators between them.
@@ -87,8 +87,8 @@ func tagItems() []MenuItem {
 // BranchMenu is the menu for branch l. Pull, push and push+PR are offered
 // only on the checked-out branch (push+PR when ctx.CanPR); merge only into
 // another, checked-out branch; upstream, rename and delete only for a local
-// branch (delete not for the checked-out one); remote delete when ctx.RemoteDel
-// (`D`, or `d` on a remote-only label); the PR items only when l has a PR.
+// branch (delete not for the checked-out one); remote delete of ctx.RemoteDel
+// when set (`D`, or `d` on a remote-only label); the PR items only when l has a PR.
 func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	local := l.Kind == LabelBranch && l.Local
 	current := l.Name == ctx.Current
@@ -109,12 +109,12 @@ func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 			manage = append(manage, MenuItem{Key: "d", Label: "Delete", Action: ActDelete})
 		}
 	}
-	if ctx.RemoteDel {
+	if ctx.RemoteDel != "" {
 		k := "D"
 		if !local {
 			k = "d"
 		}
-		manage = append(manage, MenuItem{Key: k, Label: "Delete remote branch", Action: ActDeleteRemote})
+		manage = append(manage, MenuItem{Key: k, Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote})
 	}
 	change := []MenuItem{{Key: "c", Label: "Check out", Action: ActCheckout}}
 	if ctx.Current != "" && !current {
@@ -235,22 +235,26 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 }
 
 // labelCtx is ctx completed for branch l: whether a PR can be opened for it
-// and whether it has a remote side to delete.
+// and the remote side it can delete.
 func (m Model) labelCtx(ctx MenuCtx, l Label) MenuCtx {
 	ctx.CanPR = ctx.Web != nil && ctx.Web.Host == git.HostGitHub && l.PR == nil
-	_, _, ctx.RemoteDel = m.remoteSide(l)
+	if remote, branch, ok := m.remoteSide(l); ok {
+		ctx.RemoteDel = remote + "/" + branch
+	}
 	return ctx
 }
 
 // remoteSide is the remote branch of label l: the ref itself for a
-// remote-only label, the upstream of a local branch shown with it.
+// remote-only label, the upstream of a local branch shown with it when that
+// is a same-named branch on a real remote (never a differently named one,
+// nor a local branch it tracks).
 func (m Model) remoteSide(l Label) (remote, branch string, ok bool) {
 	switch {
 	case l.Kind == LabelRemote:
 		return m.repo.SplitRemoteRef(l.Name)
 	case l.Kind == LabelBranch && l.Remote:
 		t, found := m.track[l.Name]
-		if !found || t.Remote == "" || t.UpstreamBranch == "" {
+		if !found || t.Remote == "" || t.Remote == "." || t.UpstreamBranch != l.Name {
 			return "", "", false
 		}
 		return t.Remote, t.UpstreamBranch, true

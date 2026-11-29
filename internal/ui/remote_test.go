@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -288,6 +289,39 @@ func TestKnownRemoteErrorsAreShownPlain(t *testing.T) {
 	}
 }
 
+// rowLabel is the label named name on the selected row of m.
+func rowLabel(t *testing.T, m Model, name string) Label {
+	t.Helper()
+	for _, l := range m.Selected().Labels {
+		if l.Name == name {
+			return l
+		}
+	}
+	t.Fatalf("no label %q on the selected row", name)
+	return Label{}
+}
+
+func TestRemoteDeleteOnlySameNamedUpstream(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	c.Git("checkout", "-q", "-b", "feat", "origin/main")    // tracks origin/main, same commit
+	c.Git("checkout", "-q", "-b", "loc", "--track", "main") // tracks a local branch (remote ".")
+	m := loaded(t, c)
+	m = selectWhere(t, m, hasLabel("feat"))
+	ctx := MenuCtx{Current: m.branch}
+
+	feat := rowLabel(t, m, "feat")
+	require.True(t, feat.Remote, "origin/main is merged into feat's label")
+	assert.Equal(t, "", m.labelCtx(ctx, feat).RemoteDel)
+	assert.NotContains(t, itemKeys(BranchMenu(feat, m.labelCtx(ctx, feat))), "D")
+
+	loc := rowLabel(t, m, "loc")
+	require.True(t, loc.Remote, "main is merged into loc's label")
+	assert.Equal(t, "", m.labelCtx(ctx, loc).RemoteDel)
+	assert.NotContains(t, itemKeys(BranchMenu(loc, m.labelCtx(ctx, loc))), "D")
+
+	assert.Equal(t, "origin/main", m.labelCtx(ctx, rowLabel(t, m, "main")).RemoteDel)
+}
+
 func TestCheckBranchRefusesControlNameBranch(t *testing.T) {
 	c, _ := cloneWithOrigin(t)
 	c.Git("branch", "ab")
@@ -319,7 +353,7 @@ func TestPushAndOpenPR(t *testing.T) {
 	assert.Equal(t, "Push and open PR", itemLabel(m.menu.items, "R"))
 	m = press(t, m, "R")
 	require.Equal(t, ModeConfirm, m.mode)
-	assert.Equal(t, "Push f to origin/f (new branch) and set upstream and open a pull request?", m.confirm.text)
+	assert.Equal(t, "Push f to origin/f (new branch) and set upstream, then open a pull request?", m.confirm.text)
 	m = press(t, m, "y")
 	url := "https://github.com/o/r/compare/f?expand=1"
 	assert.Equal(t, []string{url}, fs.opened)
@@ -377,4 +411,39 @@ func TestDeleteRemoteBranchFlow(t *testing.T) {
 	assert.Equal(t, "deleted origin/f", m.status)
 	assert.Equal(t, "main", c.Git("branch", "--show-current"))
 	c.Git("rev-parse", "--verify", "refs/heads/f") // local branch kept
+}
+
+func TestPushResultKeptWhenOpenFails(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	m := loaded(t, c)
+	m.sys.(*fakeSystem).openErr = errors.New("no browser")
+	m.acting = true
+	nm, _ := m.onNetActionDone(netActionDoneMsg{op: "push", done: "pushed", open: "https://example.com/x"})
+	m = nm.(Model)
+	assert.False(t, m.acting)
+	assert.Equal(t, "pushed · error: open: no browser", m.status)
+}
+
+func TestAskPushPRNeedsGitHub(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	m := loaded(t, c)
+	m.menu.ctx = MenuCtx{Current: m.branch} // origin is not a known forge
+	nm, cmd := m.askPushPR()
+	assert.Nil(t, cmd)
+	assert.Equal(t, ModeList, nm.(Model).mode)
+	m.menu.ctx.Web = &git.WebRemote{Host: git.HostGitLab, Base: "https://gitlab.com/o/r"}
+	nm, cmd = m.askPushPR()
+	assert.Nil(t, cmd)
+	assert.Equal(t, ModeList, nm.(Model).mode)
+}
+
+func TestAskDeleteRemoteBusy(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	m := loaded(t, c)
+	m = selectWhere(t, m, hasLabel("main"))
+	m.acting = true
+	nm, _ := m.askDeleteRemote(rowLabel(t, m, "main"))
+	m = nm.(Model)
+	assert.Equal(t, ModeList, m.mode, "no dialog while an action runs")
+	assert.Equal(t, statusBusy, m.status)
 }

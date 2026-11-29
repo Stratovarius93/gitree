@@ -200,6 +200,9 @@ func openAfter(cmd tea.Cmd, url string) tea.Cmd {
 // there is to push (confirmed first), then open GitHub's compare page. With
 // nothing to push the page opens at once.
 func (m Model) askPushPR() (tea.Model, tea.Cmd) {
+	if w := m.menu.ctx.Web; w == nil || w.Host != git.HostGitHub {
+		return m, nil
+	}
 	if m.acting {
 		return m, m.flash("action", statusBusy)
 	}
@@ -211,11 +214,14 @@ func (m Model) askPushPR() (tea.Model, tea.Cmd) {
 	case err != nil:
 		return m.refuse("push", err), nil
 	}
-	return m.askConfirm("Push", "Push "+text+" and open a pull request?", runPush(plan, url))
+	return m.askConfirm("Push", "Push "+text+", then open a pull request?", runPush(plan, url))
 }
 
 // askDeleteRemote confirms deleting the remote side of label l on its remote.
 func (m Model) askDeleteRemote(l Label) (tea.Model, tea.Cmd) {
+	if m.acting {
+		return m, m.flash("action", statusBusy)
+	}
 	if m.fetching {
 		return m.refuse("delete remote", errFetching), nil
 	}
@@ -268,7 +274,7 @@ func (m Model) onNetActionDone(msg netActionDoneMsg) (tea.Model, tea.Cmd) {
 		m.cancelJump()
 		if msg.open != "" {
 			if err := m.sys.OpenURL(msg.open); err != nil {
-				m.setStatus("action", "error: open: "+err.Error())
+				m.setStatus("action", msg.done+" · error: open: "+err.Error())
 				return m, reload
 			}
 		}

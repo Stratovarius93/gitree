@@ -24,10 +24,17 @@ type fakeSystem struct {
 	copied  []string
 	opened  []string
 	missing map[string]bool // LookPath fails for these
+	openErr error           // OpenURL fails with this
 }
 
-func (f *fakeSystem) Copy(text string) error   { f.copied = append(f.copied, text); return nil }
-func (f *fakeSystem) OpenURL(url string) error { f.opened = append(f.opened, url); return nil }
+func (f *fakeSystem) Copy(text string) error { f.copied = append(f.copied, text); return nil }
+func (f *fakeSystem) OpenURL(url string) error {
+	if f.openErr != nil {
+		return f.openErr
+	}
+	f.opened = append(f.opened, url)
+	return nil
+}
 func (f *fakeSystem) LookPath(name string) (string, error) {
 	if f.missing[name] {
 		return "", exec.ErrNotFound

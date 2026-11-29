@@ -57,13 +57,13 @@ func TestBranchMenuItems(t *testing.T) {
 
 	cur := Label{Name: "develop", Kind: LabelBranch, Local: true, IsHead: true, Remote: true}
 	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "r", "y", "h"}, itemKeys(BranchMenu(cur, ctx)))
-	full := MenuCtx{Current: "develop", Web: web, CanPR: true, RemoteDel: true}
+	full := MenuCtx{Current: "develop", Web: web, CanPR: true, RemoteDel: "origin/develop"}
 	fi := BranchMenu(cur, full)
 	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "R", "r", "D", "y", "h", "l"}, itemKeys(fi))
 	assert.Equal(t, "Pull (fast-forward)", itemLabel(fi, "p"))
 	assert.Equal(t, "Push", itemLabel(fi, "P"))
 	assert.Equal(t, "Push and open PR", itemLabel(fi, "R"))
-	assert.Equal(t, "Delete remote branch", itemLabel(fi, "D"))
+	assert.Equal(t, "Delete remote origin/develop", itemLabel(fi, "D"))
 	var seps int
 	for _, it := range fi {
 		if it.Separator {
@@ -72,14 +72,14 @@ func TestBranchMenuItems(t *testing.T) {
 	}
 	assert.Equal(t, 4, seps, "[p P U] · [c b t T] · [R] · [r D] · [y h l]")
 	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "D", "y", "h"},
-		itemKeys(BranchMenu(l, MenuCtx{Current: "develop", CanPR: true, RemoteDel: true})), "no p/P/R off the current branch")
+		itemKeys(BranchMenu(l, MenuCtx{Current: "develop", CanPR: true, RemoteDel: "origin/feature/login"})), "no p/P/R off the current branch")
 	// detached HEAD: nothing to merge into
 	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, MenuCtx{})))
 	// a remote-only branch: no local-branch items, and no empty first group
 	rem := Label{Name: "origin/x", Kind: LabelRemote, Remote: true}
 	ri := BranchMenu(rem, ctx)
 	assert.Equal(t, []string{"c", "m", "b", "t", "T", "y", "h"}, itemKeys(ri))
-	assert.Equal(t, []string{"c", "m", "b", "t", "T", "d", "y", "h"}, itemKeys(BranchMenu(rem, MenuCtx{Current: "develop", RemoteDel: true})))
+	assert.Equal(t, []string{"c", "m", "b", "t", "T", "d", "y", "h"}, itemKeys(BranchMenu(rem, MenuCtx{Current: "develop", RemoteDel: "origin/x"})))
 	assert.False(t, ri[0].Separator)
 	for i := 1; i < len(ri); i++ {
 		assert.False(t, ri[i].Separator && ri[i-1].Separator, "no doubled separator")
@@ -271,7 +271,7 @@ func TestRemoteOnlyLabelDeleteKey(t *testing.T) {
 	for _, k := range []string{"r", "U", "D", "p", "P", "R"} {
 		assert.NotContains(t, keys, k)
 	}
-	assert.Equal(t, "Delete remote branch", itemLabel(m.menu.items, "d"))
+	assert.Equal(t, "Delete remote origin/f", itemLabel(m.menu.items, "d"))
 	m = press(t, m, "d")
 	require.Equal(t, ModeConfirm, m.mode)
 	assert.Equal(t, "Delete remote branch", m.confirm.title)

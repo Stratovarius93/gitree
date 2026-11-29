@@ -144,7 +144,7 @@ The in-app help (`?`) shows the same table.
 `x` opens the actions for the selected row; each runs with one more key (or
 `↑`/`↓` and `enter`). Items appear only when they apply. On a row with
 several branches the menu first asks which one. Anything that changes the
-repo asks first; only `y` confirms.
+repo asks first (a `y` question, or a name prompt confirmed with enter).
 
 Branch menu:
 
@@ -160,7 +160,7 @@ Branch menu:
 | `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
 | `r` | Rename | local branch |
 | `d` | Delete (`git branch -d`; asks again before `-D` if not merged) | local branch, not the checked-out one |
-| `D` | Delete remote branch (`git push --delete`) | local branch with a remote branch |
+| `D` | Delete the branch's same-named upstream on the remote (`git push --delete`) | local branch whose upstream is a same-named remote branch |
 | `d` | Delete remote branch | remote-only branch |
 | `y` / `h` | Copy branch name / hash | always |
 | `l` | Copy link to commit | origin is GitHub, GitLab or Bitbucket |
