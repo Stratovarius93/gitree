@@ -298,3 +298,83 @@ func TestCheckBranchRefusesControlNameBranch(t *testing.T) {
 	c.Git("checkout", "-q", "ab")
 	assert.NoError(t, checkBranch(m.repo, "ab"))
 }
+
+func TestPushAndOpenPR(t *testing.T) {
+	bare, _ := testutil.NewOrigin(t)
+	c := testutil.Clone(t, bare)
+	c.Git("remote", "set-url", "origin", "https://github.com/o/r.git")
+	c.Git("config", "url."+bare+".pushInsteadOf", "https://github.com/o/r.git")
+	c.Git("checkout", "-q", "-b", "f")
+	c.Commit("feat", map[string]string{"f": "1"})
+	repo, err := git.Open(c.Dir)
+	require.NoError(t, err)
+	m := New(repo, &fakeSystem{})
+	m.fetchPRs = nil // no gh call against the fake GitHub remote
+	m = settle(t, m, m.Init())
+	fs := m.sys.(*fakeSystem)
+	m = selectWhere(t, m, hasLabel("f"))
+
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, "Push and open PR", itemLabel(m.menu.items, "R"))
+	m = press(t, m, "R")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Push f to origin/f (new branch) and set upstream and open a pull request?", m.confirm.text)
+	m = press(t, m, "y")
+	url := "https://github.com/o/r/compare/f?expand=1"
+	assert.Equal(t, []string{url}, fs.opened)
+	assert.NotEmpty(t, c.Git("ls-remote", "--heads", bare, "f"))
+
+	// nothing left to push: the page opens directly
+	m = selectWhere(t, m, hasLabel("f"))
+	m = press(t, m, "x", "R")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, []string{url, url}, fs.opened)
+
+	// not GitHub: no R
+	l := Label{Name: "f", Kind: LabelBranch, Local: true}
+	assert.NotContains(t, itemKeys(BranchMenu(l, MenuCtx{Current: "f"})), "R")
+}
+
+func TestDeleteRemoteBranchFlow(t *testing.T) {
+	bare, seed := testutil.NewOrigin(t)
+	seed.Git("checkout", "-q", "-b", "f")
+	seed.Commit("feat", map[string]string{"f": "1"})
+	seed.Git("push", "-q", "origin", "f")
+	c := testutil.Clone(t, bare)
+	c.Git("checkout", "-q", "f")
+	c.Git("checkout", "-q", "main")
+	m := loaded(t, c)
+	m = selectWhere(t, m, hasLabel("f"))
+
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, []string{"r", "d", "D"}, func() []string {
+		ks := itemKeys(m.menu.items)
+		var out []string
+		for _, k := range ks {
+			if k == "r" || k == "d" || k == "D" {
+				out = append(out, k)
+			}
+		}
+		return out
+	}())
+	m = press(t, m, "D")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Delete remote branch", m.confirm.title)
+	assert.Equal(t, "Delete origin/f on the remote? Anyone else using it loses it.", m.confirm.text)
+	m = press(t, m, "n")
+	assert.NotEmpty(t, c.Git("ls-remote", "--heads", bare, "f"), "n leaves it")
+
+	m.fetching = true
+	m = press(t, m, "x", "D")
+	require.Equal(t, ModeNotice, m.mode, "refused while fetching")
+	m.fetching = false
+	m = press(t, m, "esc")
+
+	m = press(t, m, "x", "D", "y")
+	assert.Empty(t, c.Git("ls-remote", "--heads", bare, "f"))
+	assert.Equal(t, "deleted origin/f", m.status)
+	assert.Equal(t, "main", c.Git("branch", "--show-current"))
+	c.Git("rev-parse", "--verify", "refs/heads/f") // local branch kept
+}

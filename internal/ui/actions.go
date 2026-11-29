@@ -312,6 +312,14 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		})
 	case ActSetUpstream:
 		return m.openSetUpstream(l.Name, c.Hash)
+	case ActPull:
+		return m.askPull()
+	case ActPush:
+		return m.askPush()
+	case ActPushPR:
+		return m.askPushPR()
+	case ActDeleteRemote:
+		return m.askDeleteRemote(*l)
 	case ActTag, ActTagAnnotated:
 		return m.openTag(c.Hash, it.Action == ActTagAnnotated)
 	}

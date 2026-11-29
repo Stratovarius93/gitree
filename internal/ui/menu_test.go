@@ -55,14 +55,31 @@ func TestBranchMenuItems(t *testing.T) {
 	l.PR = nil
 	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, ctx)))
 
-	cur := Label{Name: "develop", Kind: LabelBranch, Local: true, IsHead: true}
-	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "y", "h"}, itemKeys(BranchMenu(cur, ctx)))
+	cur := Label{Name: "develop", Kind: LabelBranch, Local: true, IsHead: true, Remote: true}
+	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "r", "y", "h"}, itemKeys(BranchMenu(cur, ctx)))
+	full := MenuCtx{Current: "develop", Web: web, CanPR: true, RemoteDel: true}
+	fi := BranchMenu(cur, full)
+	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "R", "r", "D", "y", "h", "l"}, itemKeys(fi))
+	assert.Equal(t, "Pull (fast-forward)", itemLabel(fi, "p"))
+	assert.Equal(t, "Push", itemLabel(fi, "P"))
+	assert.Equal(t, "Push and open PR", itemLabel(fi, "R"))
+	assert.Equal(t, "Delete remote branch", itemLabel(fi, "D"))
+	var seps int
+	for _, it := range fi {
+		if it.Separator {
+			seps++
+		}
+	}
+	assert.Equal(t, 4, seps, "[p P U] · [c b t T] · [R] · [r D] · [y h l]")
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "D", "y", "h"},
+		itemKeys(BranchMenu(l, MenuCtx{Current: "develop", CanPR: true, RemoteDel: true})), "no p/P/R off the current branch")
 	// detached HEAD: nothing to merge into
 	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, MenuCtx{})))
 	// a remote-only branch: no local-branch items, and no empty first group
 	rem := Label{Name: "origin/x", Kind: LabelRemote, Remote: true}
 	ri := BranchMenu(rem, ctx)
 	assert.Equal(t, []string{"c", "m", "b", "t", "T", "y", "h"}, itemKeys(ri))
+	assert.Equal(t, []string{"c", "m", "b", "t", "T", "d", "y", "h"}, itemKeys(BranchMenu(rem, MenuCtx{Current: "develop", RemoteDel: true})))
 	assert.False(t, ri[0].Separator)
 	for i := 1; i < len(ri); i++ {
 		assert.False(t, ri[i].Separator && ri[i-1].Separator, "no doubled separator")
@@ -205,4 +222,62 @@ func TestInputPrefillAndError(t *testing.T) {
 	assert.Equal(t, "abcd", got)
 	assert.Equal(t, ModeInput, m.mode)
 	assert.Contains(t, viewText(m), "bad")
+}
+
+func TestMenuPullPushOnCurrent(t *testing.T) {
+	c, _ := cloneWithOrigin(t)
+	c.Commit("one", map[string]string{"x": "1"})
+	m := loaded(t, c)
+	m = selectWhere(t, m, hasLabel("main"))
+
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	keys := itemKeys(m.menu.items)
+	require.GreaterOrEqual(t, len(keys), 3)
+	assert.Equal(t, []string{"p", "P", "U"}, keys[:3])
+	assert.Equal(t, ActCheckout, m.menu.items[m.menu.sel].Action, "x enter still checks out")
+
+	m = press(t, m, "P")
+	require.Equal(t, ModeConfirm, m.mode)
+	fromMenu := m.confirm.text
+	m = press(t, m, "n", "P")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, m.confirm.text, fromMenu)
+	assert.Equal(t, "Push 1 commit to origin/main?", fromMenu)
+
+	m = press(t, m, "n", "x", "p")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Pull", m.confirm.title)
+
+	other := Label{Name: "other", Kind: LabelBranch, Local: true}
+	ok := itemKeys(BranchMenu(other, MenuCtx{Current: "main"}))
+	assert.NotContains(t, ok, "p")
+	assert.NotContains(t, ok, "P")
+}
+
+func TestRemoteOnlyLabelDeleteKey(t *testing.T) {
+	bare, seed := testutil.NewOrigin(t)
+	seed.Git("checkout", "-q", "-b", "f")
+	seed.Commit("feat", map[string]string{"f": "1"})
+	seed.Git("push", "-q", "origin", "f")
+	c := testutil.Clone(t, bare)
+	m := press(t, loaded(t, c), "a") // all branches: origin/f is not on main's history
+	m = selectWhere(t, m, hasLabel("origin/f"))
+
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	keys := itemKeys(m.menu.items)
+	assert.Contains(t, keys, "d")
+	for _, k := range []string{"r", "U", "D", "p", "P", "R"} {
+		assert.NotContains(t, keys, k)
+	}
+	assert.Equal(t, "Delete remote branch", itemLabel(m.menu.items, "d"))
+	m = press(t, m, "d")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Delete remote branch", m.confirm.title)
+	assert.Equal(t, "Delete origin/f on the remote? Anyone else using it loses it.", m.confirm.text)
+
+	// without a resolvable remote side there is nothing to delete
+	rem := Label{Name: "origin/x", Kind: LabelRemote, Remote: true}
+	assert.NotContains(t, itemKeys(BranchMenu(rem, MenuCtx{Current: "main"})), "d")
 }

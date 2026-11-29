@@ -139,6 +139,38 @@ The in-app help (`?`) shows the same table.
 | `?` | Help |
 | `q` | Quit |
 
+### Action menu (`x`)
+
+`x` opens the actions for the selected row; each runs with one more key (or
+`↑`/`↓` and `enter`). Items appear only when they apply. On a row with
+several branches the menu first asks which one. Anything that changes the
+repo asks first; only `y` confirms.
+
+Branch menu:
+
+| Key | Item | Shown when |
+| --- | --- | --- |
+| `p` | Pull (fast-forward) | the branch is the checked-out one (same as `p`) |
+| `P` | Push | the branch is the checked-out one (same as `P`) |
+| `U` | Set upstream | local branch |
+| `c` | Check out | always |
+| `m` | Merge into the current branch | another branch, with a branch checked out |
+| `b` | Create branch here | always |
+| `t` / `T` | Create tag / annotated tag here | always |
+| `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
+| `r` | Rename | local branch |
+| `d` | Delete (`git branch -d`; asks again before `-D` if not merged) | local branch, not the checked-out one |
+| `D` | Delete remote branch (`git push --delete`) | local branch with a remote branch |
+| `d` | Delete remote branch | remote-only branch |
+| `y` / `h` | Copy branch name / hash | always |
+| `l` | Copy link to commit | origin is GitHub, GitLab or Bitbucket |
+| `u` / `o` | Copy PR URL / open PR in the browser | the branch has a PR |
+
+Commit menu (a row without branches): `c` check out (detached), `p`
+cherry-pick onto the current branch (not for merge commits), `b` create
+branch here, `t` / `T` create tag / annotated tag, `y` / `Y` copy hash /
+short hash, `M` copy message, `l` copy link to commit.
+
 ## Checkout
 
 `c` (or `x` → `c`) checks out the selected branch: a local branch directly, a

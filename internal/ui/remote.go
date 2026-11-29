@@ -9,10 +9,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// netActionDoneMsg is the result of a pull or push; done is the success flash.
+// netActionDoneMsg is the result of a network action: done is the success
+// flash, and open (when set) a URL opened in the browser on success.
 type netActionDoneMsg struct {
 	op   string
 	done string
+	open string
 	err  error
 }
 
@@ -141,31 +143,96 @@ func (m Model) askPush() (tea.Model, tea.Cmd) {
 	if m.acting {
 		return m, m.flash("action", statusBusy)
 	}
+	plan, text, err := m.planPush()
+	if err != nil {
+		return m.refuse("push", err), nil
+	}
+	return m.askConfirm("Push", "Push "+text+"?", runPush(plan, ""))
+}
+
+// planPush is the push of the current branch and its description ("2
+// commits to origin/main"), or why it is refused.
+func (m Model) planPush() (git.PushPlan, string, error) {
 	if m.fetching {
-		return m.refuse("push", errFetching), nil
+		return git.PushPlan{}, "", errFetching
 	}
 	t, ok := m.track[m.branch]
 	plan, err := git.PlanPush(m.branch, t, ok)
 	if err != nil {
-		return m.refuse("push", err), nil
+		return plan, "", err
 	}
-	var text string
 	switch plan.Kind {
 	case git.PushNewBranch:
-		text = "Push " + plan.Branch + " to " + plan.Dest() + " (new branch) and set upstream?"
+		return plan, plan.Branch + " to " + plan.Dest() + " (new branch) and set upstream", nil
 	case git.PushRecreate:
-		text = "Push " + plan.Branch + " to " + plan.Dest() + " (remote branch was deleted — recreate it)?"
-	default:
-		text = "Push " + plural(plan.Ahead, "commit") + " to " + plan.Dest() + "?"
+		return plan, plan.Branch + " to " + plan.Dest() + " (remote branch was deleted — recreate it)", nil
 	}
-	return m.askConfirm("Push", text, func(m Model) (Model, tea.Cmd) {
+	return plan, plural(plan.Ahead, "commit") + " to " + plan.Dest(), nil
+}
+
+// runPush is the confirmed push of plan; open is opened in the browser once
+// it succeeded ("" for none).
+func runPush(plan git.PushPlan, open string) func(Model) (Model, tea.Cmd) {
+	return func(m Model) (Model, tea.Cmd) {
 		if m.fetching {
 			return m.refuse("push", errFetching), nil
 		}
-		return m, m.actNet("push", "pushing…", func(ctx context.Context, r *git.Repo) (string, error) {
+		cmd := m.actNet("push", "pushing…", func(ctx context.Context, r *git.Repo) (string, error) {
 			return "pushed", r.Push(ctx, plan)
 		})
-	})
+		return m, openAfter(cmd, open)
+	}
+}
+
+// openAfter makes the network action cmd open url when it succeeds.
+func openAfter(cmd tea.Cmd, url string) tea.Cmd {
+	if url == "" {
+		return cmd
+	}
+	return func() tea.Msg {
+		msg := cmd().(netActionDoneMsg)
+		msg.open = url
+		return msg
+	}
+}
+
+// askPushPR is the menu's push and open PR on the current branch: push what
+// there is to push (confirmed first), then open GitHub's compare page. With
+// nothing to push the page opens at once.
+func (m Model) askPushPR() (tea.Model, tea.Cmd) {
+	if m.acting {
+		return m, m.flash("action", statusBusy)
+	}
+	url := m.menu.ctx.Web.CompareURL(m.branch)
+	plan, text, err := m.planPush()
+	switch {
+	case errors.Is(err, git.ErrNothingToPush):
+		return m.openURL(url)
+	case err != nil:
+		return m.refuse("push", err), nil
+	}
+	return m.askConfirm("Push", "Push "+text+" and open a pull request?", runPush(plan, url))
+}
+
+// askDeleteRemote confirms deleting the remote side of label l on its remote.
+func (m Model) askDeleteRemote(l Label) (tea.Model, tea.Cmd) {
+	if m.fetching {
+		return m.refuse("delete remote", errFetching), nil
+	}
+	remote, branch, ok := m.remoteSide(l)
+	if !ok {
+		return m, nil
+	}
+	name := remote + "/" + branch
+	return m.askConfirm("Delete remote branch", "Delete "+name+" on the remote? Anyone else using it loses it.",
+		func(m Model) (Model, tea.Cmd) {
+			if m.fetching {
+				return m.refuse("delete remote", errFetching), nil
+			}
+			return m, m.actNet("delete remote", "deleting…", func(ctx context.Context, r *git.Repo) (string, error) {
+				return "deleted " + name, r.DeleteRemoteBranch(ctx, remote, branch)
+			})
+		})
 }
 
 // checkBranch fails when the current branch is no longer the confirmed one.
@@ -199,6 +266,12 @@ func (m Model) onNetActionDone(msg netActionDoneMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case msg.err == nil:
 		m.cancelJump()
+		if msg.open != "" {
+			if err := m.sys.OpenURL(msg.open); err != nil {
+				m.setStatus("action", "error: open: "+err.Error())
+				return m, reload
+			}
+		}
 		return m, tea.Batch(reload, m.flash("action", msg.done))
 	case errors.As(msg.err, &ace):
 		m.cancelJump()

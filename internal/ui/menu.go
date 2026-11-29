@@ -50,8 +50,10 @@ type MenuItem struct {
 }
 
 // MenuCtx is what the menus depend on besides the row: the checked-out
-// branch ("" when HEAD is detached) and origin's web address (nil when it is
-// not a known forge).
+// branch ("" when HEAD is detached), origin's web address (nil when it is
+// not a known forge) and, for the chosen branch, whether a PR can be opened
+// for it (origin is GitHub and it has none) and whether it has a remote side
+// to delete.
 type MenuCtx struct {
 	Current   string
 	Web       *git.WebRemote
@@ -82,21 +84,40 @@ func tagItems() []MenuItem {
 	}
 }
 
-// BranchMenu is the menu for branch l. Merge is offered only into another,
-// checked-out branch; upstream, rename and delete only for a local branch
-// (delete not for the checked-out one); the PR items only when l has a PR.
+// BranchMenu is the menu for branch l. Pull, push and push+PR are offered
+// only on the checked-out branch (push+PR when ctx.CanPR); merge only into
+// another, checked-out branch; upstream, rename and delete only for a local
+// branch (delete not for the checked-out one); remote delete when ctx.RemoteDel
+// (`D`, or `d` on a remote-only label); the PR items only when l has a PR.
 func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	local := l.Kind == LabelBranch && l.Local
-	var track, manage []MenuItem
+	current := l.Name == ctx.Current
+	var track, pr, manage []MenuItem
+	if current {
+		track = append(track,
+			MenuItem{Key: "p", Label: "Pull (fast-forward)", Action: ActPull},
+			MenuItem{Key: "P", Label: "Push", Action: ActPush},
+		)
+		if ctx.CanPR {
+			pr = append(pr, MenuItem{Key: "R", Label: "Push and open PR", Action: ActPushPR})
+		}
+	}
 	if local {
 		track = append(track, MenuItem{Key: "U", Label: "Set upstream", Action: ActSetUpstream})
 		manage = append(manage, MenuItem{Key: "r", Label: "Rename", Action: ActRename})
-		if l.Name != ctx.Current {
+		if !current {
 			manage = append(manage, MenuItem{Key: "d", Label: "Delete", Action: ActDelete})
 		}
 	}
+	if ctx.RemoteDel {
+		k := "D"
+		if !local {
+			k = "d"
+		}
+		manage = append(manage, MenuItem{Key: k, Label: "Delete remote branch", Action: ActDeleteRemote})
+	}
 	change := []MenuItem{{Key: "c", Label: "Check out", Action: ActCheckout}}
-	if ctx.Current != "" && l.Name != ctx.Current {
+	if ctx.Current != "" && !current {
 		change = append(change, MenuItem{Key: "m", Label: "Merge into " + ctx.Current, Action: ActMerge})
 	}
 	change = append(change, MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch})
@@ -115,7 +136,7 @@ func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 			MenuItem{Key: "o", Label: "Open PR #" + n + " in browser", Action: ActOpenPR},
 		)
 	}
-	return menuGroups(track, change, manage, copies)
+	return menuGroups(track, change, pr, manage, copies)
 }
 
 // CommitMenu is the menu for commit c. With HEAD detached (ctx.Current "")
@@ -204,7 +225,7 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 		m.menu.items = CommitMenu(*r.Commit, ctx)
 		m.menu.sel = checkoutIndex(m.menu.items)
 	case 1:
-		m.menu.chooseBranch(bs[0])
+		m.menu.chooseBranch(bs[0], m.labelCtx(ctx, bs[0]))
 	default:
 		m.menu.title = "Which branch?"
 		m.menu.choices = bs
@@ -213,11 +234,36 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (s *menuState) chooseBranch(l Label) {
+// labelCtx is ctx completed for branch l: whether a PR can be opened for it
+// and whether it has a remote side to delete.
+func (m Model) labelCtx(ctx MenuCtx, l Label) MenuCtx {
+	ctx.CanPR = ctx.Web != nil && ctx.Web.Host == git.HostGitHub && l.PR == nil
+	_, _, ctx.RemoteDel = m.remoteSide(l)
+	return ctx
+}
+
+// remoteSide is the remote branch of label l: the ref itself for a
+// remote-only label, the upstream of a local branch shown with it.
+func (m Model) remoteSide(l Label) (remote, branch string, ok bool) {
+	switch {
+	case l.Kind == LabelRemote:
+		return m.repo.SplitRemoteRef(l.Name)
+	case l.Kind == LabelBranch && l.Remote:
+		t, found := m.track[l.Name]
+		if !found || t.Remote == "" || t.UpstreamBranch == "" {
+			return "", "", false
+		}
+		return t.Remote, t.UpstreamBranch, true
+	}
+	return "", "", false
+}
+
+func (s *menuState) chooseBranch(l Label, ctx MenuCtx) {
 	s.label = &l
 	s.title = l.Name
 	s.choices = nil
-	s.items = BranchMenu(l, s.ctx)
+	s.ctx = ctx
+	s.items = BranchMenu(l, ctx)
 	s.sel, s.off = checkoutIndex(s.items), 0
 }
 
@@ -293,7 +339,7 @@ func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				l := m.menu.choices[i]
 				return m.askCheckout(m.menu.commit, &l)
 			}
-			m.menu.chooseBranch(m.menu.choices[i])
+			m.menu.chooseBranch(m.menu.choices[i], m.labelCtx(m.menu.ctx, m.menu.choices[i]))
 		}
 		return m, nil
 	}
