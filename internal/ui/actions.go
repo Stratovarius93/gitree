@@ -360,9 +360,17 @@ const maxLostFiles = 8
 
 // askReset asks before resetting the current branch to hash: how many
 // commits leave the branch, which of them are already pushed and, for hard,
-// which files lose their changes (then a second question).
+// which files lose their changes or get overwritten (then a second question).
 func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 	cur, short := m.branch, shortHash(hash)
+	if in, err := m.repo.InHistory(hash); err != nil || !in {
+		msg := short + " is no longer in " + cur + ": nothing was done"
+		if err != nil {
+			msg = "error: " + err.Error()
+		}
+		m.setStatus("action", msg)
+		return m, nil
+	}
 	imp, err := m.repo.ResetImpact(hash)
 	if err != nil {
 		m.setStatus("action", "error: "+err.Error())
@@ -383,7 +391,7 @@ func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 		lost[f] = true
 	}
 	// What was confirmed must still hold when the reset runs: the same HEAD
-	// and, for hard, no changes beyond the files listed.
+	// and, for hard, nothing to discard or overwrite beyond the files listed.
 	reset := func(r *git.Repo) error {
 		now, err := r.HeadHash()
 		if err != nil {
@@ -393,12 +401,12 @@ func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 			return errResetMoved
 		}
 		if mode == git.ResetHard {
-			changes, err := r.TrackedChanges()
+			again, err := r.ResetImpact(hash)
 			if err != nil {
 				return err
 			}
-			for _, c := range changes {
-				if !lost[c.Path] {
+			for _, f := range again.Lost {
+				if !lost[f] {
 					return errResetNewChanges
 				}
 			}
@@ -411,7 +419,7 @@ func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 	if mode != git.ResetHard || len(imp.Lost) == 0 {
 		return m.askConfirm("Confirm", text, run)
 	}
-	text += "\n\nUncommitted changes to these files are lost:"
+	text += "\n\nUncommitted changes to these files (or untracked files the reset overwrites) are lost:"
 	for i, f := range imp.Lost {
 		if i == maxLostFiles {
 			text += "\n  … and " + strconv.Itoa(len(imp.Lost)-maxLostFiles) + " more"

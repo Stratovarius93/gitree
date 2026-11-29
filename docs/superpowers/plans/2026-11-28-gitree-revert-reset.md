@@ -15,7 +15,7 @@
 - Hashes validated with `hashRe`; no shell; names/args never start with `-`.
 - Repo changes through `act`; confirmations via `askConfirm` (only `y` confirms); every action wrapped in `onBranch(current, …)`.
 - Existing menu keys unchanged; new keys `v` (revert) and `s` (reset) in both menus; chooser keys `s` `m` `h`.
-- Exact texts from the spec: `Revert`, `Revert merge (keep <current> side)`, `Revert <short> on <current>?`, chooser title `Reset <current> to <short>`, items `Soft — keep changes staged` / `Mixed — keep changes unstaged` / `Hard — discard changes`, confirm `Reset <current> to <short> (<mode>)? <N commits> leave the branch.`, upstream suffix ` <K> of them are on <upstream>: push will be refused afterwards (gitree never force-pushes).`, second hard confirm `Discard these changes for good?`, flash `reset to <short> (<mode>)`. `<N commits>` uses the existing `plural(n, "commit")`.
+- Exact texts from the spec: `Revert`, `Revert merge (keep first parent)`, `Revert <short> on <current>?`, chooser title `Reset <current> to <short>`, items `Soft — keep changes staged` / `Mixed — keep changes unstaged` / `Hard — discard changes`, confirm `Reset <current> to <short> (<mode>)? <N commits> leave the branch.`, upstream suffix ` <K> of them are on <upstream>: push will be refused afterwards (gitree never force-pushes).`, second hard confirm `Discard these changes for good?`, flash `reset to <short> (<mode>)`. `<N commits>` uses the existing `plural(n, "commit")`.
 
 ## Review Focus
 

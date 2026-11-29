@@ -158,7 +158,7 @@ Branch menu:
 | `b` | Create branch here | always |
 | `t` / `T` | Create tag / annotated tag here | always |
 | `v` | Revert (`git revert`; a merge commit keeps its first parent) | the commit is in the checked-out branch's history |
-| `s` | Reset the current branch to here: soft, mixed or hard (warns when commits are already pushed; hard lists the changes it discards and asks twice; refused if HEAD or the files changed since confirming) | the commit is an ancestor of the checked-out branch's tip |
+| `s` | Reset the current branch to here: soft, mixed or hard (warns when commits are already pushed; with uncommitted changes (or untracked files it would overwrite), hard lists them and asks twice; refused if HEAD (or, for hard, those files) changed since confirming) | the commit is an ancestor of the checked-out branch's tip |
 | `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
 | `r` | Rename | local branch |
 | `d` | Delete (`git branch -d`; asks again before `-D` if not merged) | local branch, not the checked-out one |

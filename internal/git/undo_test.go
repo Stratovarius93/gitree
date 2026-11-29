@@ -166,3 +166,17 @@ func TestResetImpactLocalUpstream(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ResetImpact{Leaving: 1}, imp, "a local upstream is not a push target")
 }
+
+func TestResetImpactUntrackedOverwritten(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"a": "1"})
+	withX := r.Commit("add x", map[string]string{"x": "old"})
+	r.Git("rm", "-q", "x")
+	r.Git("commit", "-q", "-m", "drop x")
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "x"), []byte("new"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "y"), []byte("other"), 0o644))
+
+	imp, err := openRepo(t, r.Dir).ResetImpact(withX)
+	require.NoError(t, err)
+	require.Equal(t, []string{"x"}, imp.Lost, "untracked x is overwritten; y is not")
+}

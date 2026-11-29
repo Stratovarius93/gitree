@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -813,4 +814,65 @@ func TestRevertMergeFromHeadRow(t *testing.T) {
 	assert.Equal(t, `Revert "Merge feature"`, r.Git("log", "-1", "--format=%s"))
 	assert.NoFileExists(t, filepath.Join(r.Dir, "feature.txt"))
 	assert.FileExists(t, filepath.Join(r.Dir, "m.txt"))
+}
+
+// overwriteRepo has x at withX, deleted at HEAD.
+func overwriteRepo(t *testing.T) (r *testutil.Repo, withX string) {
+	r = testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"a.txt": "1"})
+	withX = r.Commit("add x", map[string]string{"x": "old"})
+	r.Git("rm", "-q", "x")
+	r.Git("commit", "-q", "-m", "drop x")
+	return r, withX
+}
+
+func TestResetHardListsOverwrittenUntracked(t *testing.T) {
+	r, withX := overwriteRepo(t)
+	writeFile(t, r, "x", "new")
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(withX))
+	m = press(t, m, "x", "s", "h")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Contains(t, m.confirm.text, "\n  x")
+	m = press(t, m, "y")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Discard these changes for good?", m.confirm.text)
+	m = press(t, m, "y")
+	assert.Equal(t, withX, headOf(r))
+	assert.Equal(t, "reset to "+withX[:7]+" (hard)", m.status)
+}
+
+func TestResetHardRefusesNewUntrackedOverwrite(t *testing.T) {
+	r, withX := overwriteRepo(t)
+	head := headOf(r)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(withX))
+	m = press(t, m, "x", "s", "h")
+	require.Equal(t, ModeConfirm, m.mode)
+	require.NotContains(t, m.confirm.text, "\n  x", "x does not exist yet")
+	writeFile(t, r, "x", "new")
+	m = press(t, m, "y")
+	assert.Equal(t, head, headOf(r))
+	assert.Contains(t, m.status, "files changed since you confirmed: nothing was done")
+	b, err := os.ReadFile(filepath.Join(r.Dir, "x"))
+	require.NoError(t, err)
+	assert.Equal(t, "new", string(b))
+}
+
+func TestResetRechecksInHistory(t *testing.T) {
+	r, first, _, _ := undoRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s")
+	require.Equal(t, ModeMenu, m.mode)
+	// main is rewritten so the selected commit leaves its history
+	r.Git("checkout", "-q", "--orphan", "fresh")
+	r.Git("commit", "-q", "-m", "orphan")
+	r.Git("branch", "-f", "main", "fresh")
+	r.Checkout("main")
+	head := headOf(r)
+	m = press(t, m, "m")
+	assert.NotEqual(t, ModeConfirm, m.mode)
+	assert.Contains(t, m.status, "no longer in main")
+	assert.Equal(t, head, headOf(r))
 }

@@ -11,7 +11,7 @@ explicit warnings rather than by omission.
 **Revert (`v`)** — both menus (branch rows and commit rows).
 - Shown when a branch is checked out (`ctx.Current != ""`) and the row's
   commit is in HEAD's history (ancestor of HEAD or HEAD itself).
-- Label `Revert` for a normal commit; `Revert merge (keep <current> side)` for
+- Label `Revert` for a normal commit; `Revert merge (keep first parent)` for
   a merge commit, which runs `git revert -m 1`.
 - Confirm: `Revert <short> on <current>?` → `git revert --no-edit [-m 1] <hash>`.
 - Refused like merge/cherry-pick when there are uncommitted tracked changes or

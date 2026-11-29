@@ -3,6 +3,8 @@ package git
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -86,7 +88,7 @@ type ResetImpact struct {
 	Leaving    int      // commits that would leave the branch
 	OnUpstream int      // of those, commits already on Upstream
 	Upstream   string   // short upstream name; "" when none, gone or local
-	Lost       []string // tracked paths with uncommitted changes
+	Lost       []string // paths a hard reset discards or overwrites
 }
 
 // ResetImpact reports the facts a reset confirmation needs.
@@ -129,8 +131,25 @@ func (r *Repo) ResetImpact(hash string) (ResetImpact, error) {
 	if err != nil {
 		return imp, err
 	}
+	seen := make(map[string]bool, len(changes))
 	for _, c := range changes {
 		imp.Lost = append(imp.Lost, c.Path)
+		seen[c.Path] = true
+	}
+	// Paths the target tracks but HEAD doesn't: a hard reset writes them
+	// over whatever untracked or ignored file sits there now.
+	out, err := r.run("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", hash, "--")
+	if err != nil {
+		return imp, err
+	}
+	for _, p := range strings.Split(out, "\x00") {
+		if p == "" || seen[p] {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(r.root, filepath.FromSlash(p))); err == nil {
+			imp.Lost = append(imp.Lost, p)
+			seen[p] = true
+		}
 	}
 	return imp, nil
 }
