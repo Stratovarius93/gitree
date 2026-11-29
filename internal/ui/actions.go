@@ -376,7 +376,7 @@ func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 		m.setStatus("action", "error: "+err.Error())
 		return m, nil
 	}
-	text := "Reset " + cur + " to " + short + " (" + string(mode) + ")? " + plural(imp.Leaving, "commit") + " leave the branch."
+	text := "Reset " + cur + " to " + short + " (" + string(mode) + ")? " + plural(imp.Leaving, "commit") + leaveVerb(imp.Leaving) + " the branch."
 	if imp.OnUpstream > 0 && imp.Upstream != "" {
 		text += " " + strconv.Itoa(imp.OnUpstream) + " of them are on " + imp.Upstream +
 			": push will be refused afterwards (gitree never force-pushes)."
@@ -507,4 +507,12 @@ func (m Model) openCreateBranch(hash string) (tea.Model, tea.Cmd) {
 			cmd := m.act("branch", name, hash, func(r *git.Repo) error { return r.CreateBranch(name, hash) })
 			return m, cmd, ""
 		})
+}
+
+// leaveVerb agrees "leave" with the commit count: "1 commit leaves".
+func leaveVerb(n int) string {
+	if n == 1 {
+		return " leaves"
+	}
+	return " leave"
 }
