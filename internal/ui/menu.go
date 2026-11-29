@@ -29,6 +29,16 @@ const (
 	ActCopyMessage
 	ActCopyPRURL
 	ActOpenPR
+	ActPull
+	ActPush
+	ActPushPR
+	ActSetUpstream
+	ActRename
+	ActDelete
+	ActDeleteRemote
+	ActTag
+	ActTagAnnotated
+	ActCopyLink
 )
 
 // MenuItem is one line of the action menu; Separator items are a rule only.
@@ -39,45 +49,94 @@ type MenuItem struct {
 	Separator bool
 }
 
-// BranchMenu is the menu for branch l when current is checked out ("" when
-// HEAD is detached). Merge is offered only into another, checked-out branch;
-// the PR items only when l has a PR.
-func BranchMenu(l Label, current string) []MenuItem {
-	items := []MenuItem{{Key: "c", Label: "Check out", Action: ActCheckout}}
-	if current != "" && l.Name != current {
-		items = append(items, MenuItem{Key: "m", Label: "Merge into " + current, Action: ActMerge})
-	}
-	items = append(items,
-		MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch},
-		MenuItem{Separator: true},
-		MenuItem{Key: "y", Label: "Copy branch name", Action: ActCopyBranch},
-		MenuItem{Key: "h", Label: "Copy hash", Action: ActCopyHash},
-	)
-	if l.PR != nil {
-		n := strconv.Itoa(l.PR.Number)
-		items = append(items,
-			MenuItem{Key: "u", Label: "Copy PR URL #" + n, Action: ActCopyPRURL},
-			MenuItem{Key: "o", Label: "Open PR #" + n + " in browser", Action: ActOpenPR},
-		)
+// MenuCtx is what the menus depend on besides the row: the checked-out
+// branch ("" when HEAD is detached) and origin's web address (nil when it is
+// not a known forge).
+type MenuCtx struct {
+	Current   string
+	Web       *git.WebRemote
+	CanPR     bool
+	RemoteDel bool
+}
+
+// menuGroups joins the non-empty groups with separators between them.
+func menuGroups(groups ...[]MenuItem) []MenuItem {
+	var items []MenuItem
+	for _, g := range groups {
+		if len(g) == 0 {
+			continue
+		}
+		if len(items) > 0 {
+			items = append(items, MenuItem{Separator: true})
+		}
+		items = append(items, g...)
 	}
 	return items
 }
 
-// CommitMenu is the menu for commit c when current is checked out ("" when
-// HEAD is detached: there is no branch to cherry-pick onto). Merge commits
-// cannot be cherry-picked without choosing a parent, so they get no `p`.
-func CommitMenu(c git.Commit, current string) []MenuItem {
-	items := []MenuItem{{Key: "c", Label: "Check out (detached)", Action: ActCheckout}}
-	if current != "" && len(c.Parents) <= 1 {
-		items = append(items, MenuItem{Key: "p", Label: "Cherry-pick onto " + current, Action: ActCherryPick})
+// tagItems are the tag items of both menus.
+func tagItems() []MenuItem {
+	return []MenuItem{
+		{Key: "t", Label: "Create tag here", Action: ActTag},
+		{Key: "T", Label: "Create annotated tag here", Action: ActTagAnnotated},
 	}
-	return append(items,
-		MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch},
-		MenuItem{Separator: true},
-		MenuItem{Key: "y", Label: "Copy hash", Action: ActCopyHash},
-		MenuItem{Key: "Y", Label: "Copy short hash", Action: ActCopyShortHash},
-		MenuItem{Key: "M", Label: "Copy message", Action: ActCopyMessage},
-	)
+}
+
+// BranchMenu is the menu for branch l. Merge is offered only into another,
+// checked-out branch; upstream, rename and delete only for a local branch
+// (delete not for the checked-out one); the PR items only when l has a PR.
+func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
+	local := l.Kind == LabelBranch && l.Local
+	var track, manage []MenuItem
+	if local {
+		track = append(track, MenuItem{Key: "U", Label: "Set upstream", Action: ActSetUpstream})
+		manage = append(manage, MenuItem{Key: "r", Label: "Rename", Action: ActRename})
+		if l.Name != ctx.Current {
+			manage = append(manage, MenuItem{Key: "d", Label: "Delete", Action: ActDelete})
+		}
+	}
+	change := []MenuItem{{Key: "c", Label: "Check out", Action: ActCheckout}}
+	if ctx.Current != "" && l.Name != ctx.Current {
+		change = append(change, MenuItem{Key: "m", Label: "Merge into " + ctx.Current, Action: ActMerge})
+	}
+	change = append(change, MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch})
+	change = append(change, tagItems()...)
+	copies := []MenuItem{
+		{Key: "y", Label: "Copy branch name", Action: ActCopyBranch},
+		{Key: "h", Label: "Copy hash", Action: ActCopyHash},
+	}
+	if ctx.Web != nil {
+		copies = append(copies, MenuItem{Key: "l", Label: "Copy link to commit", Action: ActCopyLink})
+	}
+	if l.PR != nil {
+		n := strconv.Itoa(l.PR.Number)
+		copies = append(copies,
+			MenuItem{Key: "u", Label: "Copy PR URL #" + n, Action: ActCopyPRURL},
+			MenuItem{Key: "o", Label: "Open PR #" + n + " in browser", Action: ActOpenPR},
+		)
+	}
+	return menuGroups(track, change, manage, copies)
+}
+
+// CommitMenu is the menu for commit c. With HEAD detached (ctx.Current "")
+// there is no branch to cherry-pick onto; merge commits cannot be
+// cherry-picked without choosing a parent, so they get no `p` either.
+func CommitMenu(c git.Commit, ctx MenuCtx) []MenuItem {
+	change := []MenuItem{{Key: "c", Label: "Check out (detached)", Action: ActCheckout}}
+	if ctx.Current != "" && len(c.Parents) <= 1 {
+		change = append(change, MenuItem{Key: "p", Label: "Cherry-pick onto " + ctx.Current, Action: ActCherryPick})
+	}
+	change = append(change, MenuItem{Key: "b", Label: "Create branch here", Action: ActCreateBranch})
+	change = append(change, tagItems()...)
+	copies := []MenuItem{
+		{Key: "y", Label: "Copy hash", Action: ActCopyHash},
+		{Key: "Y", Label: "Copy short hash", Action: ActCopyShortHash},
+		{Key: "M", Label: "Copy message", Action: ActCopyMessage},
+	}
+	if ctx.Web != nil {
+		copies = append(copies, MenuItem{Key: "l", Label: "Copy link to commit", Action: ActCopyLink})
+	}
+	return menuGroups(change, copies)
 }
 
 // menuState is the open action menu (ModeMenu). With choices set, the row has
@@ -86,6 +145,7 @@ type menuState struct {
 	title   string
 	commit  git.Commit
 	label   *Label // the chosen branch; nil for the commit menu
+	ctx     MenuCtx
 	choices []Label
 	items   []MenuItem
 	sel     int
@@ -133,13 +193,17 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 	if m.acting {
 		return m, m.flash("action", statusBusy)
 	}
-	m.menu = menuState{commit: *r.Commit}
+	ctx := MenuCtx{Current: m.branch}
+	if web, ok := m.repo.Web("origin"); ok {
+		ctx.Web = &web
+	}
+	m.menu = menuState{commit: *r.Commit, ctx: ctx}
 	switch bs := branchLabels(r.Labels); len(bs) {
 	case 0:
 		m.menu.title = shortHash(r.Commit.Hash) + " " + r.Commit.Subject
-		m.menu.items = CommitMenu(*r.Commit, m.branch)
+		m.menu.items = CommitMenu(*r.Commit, ctx)
 	case 1:
-		m.menu.chooseBranch(bs[0], m.branch)
+		m.menu.chooseBranch(bs[0])
 	default:
 		m.menu.title = "Which branch?"
 		m.menu.choices = bs
@@ -148,11 +212,11 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (s *menuState) chooseBranch(l Label, current string) {
+func (s *menuState) chooseBranch(l Label) {
 	s.label = &l
 	s.title = l.Name
 	s.choices = nil
-	s.items = BranchMenu(l, current)
+	s.items = BranchMenu(l, s.ctx)
 	s.sel, s.off = 0, 0
 }
 
@@ -217,7 +281,7 @@ func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				l := m.menu.choices[i]
 				return m.askCheckout(m.menu.commit, &l)
 			}
-			m.menu.chooseBranch(m.menu.choices[i], m.branch)
+			m.menu.chooseBranch(m.menu.choices[i])
 		}
 		return m, nil
 	}

@@ -34,31 +34,55 @@ func itemLabel(items []MenuItem, k string) string {
 func TestBranchMenuItems(t *testing.T) {
 	pr := &github.PR{Number: 142, URL: "https://github.com/o/r/pull/142"}
 	l := Label{Name: "feature/login", Kind: LabelBranch, Local: true, PR: pr}
-	items := BranchMenu(l, "develop")
-	assert.Equal(t, []string{"c", "m", "b", "y", "h", "u", "o"}, itemKeys(items))
+	ctx := MenuCtx{Current: "develop"}
+	items := BranchMenu(l, ctx)
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h", "u", "o"}, itemKeys(items))
 	assert.Equal(t, "Merge into develop", itemLabel(items, "m"))
 	assert.Equal(t, "Copy PR URL #142", itemLabel(items, "u"))
 	assert.Equal(t, "Open PR #142 in browser", itemLabel(items, "o"))
-	assert.Equal(t, ActMerge, items[1].Action)
+	assert.Equal(t, ActMerge, items[3].Action)
+	assert.False(t, items[0].Separator, "no leading separator")
+	assert.False(t, items[len(items)-1].Separator, "no trailing separator")
+	for i := 1; i < len(items); i++ {
+		assert.False(t, items[i].Separator && items[i-1].Separator, "no doubled separator")
+	}
+
+	web := &git.WebRemote{Host: git.HostGitHub, Base: "https://github.com/o/r"}
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h", "l", "u", "o"},
+		itemKeys(BranchMenu(l, MenuCtx{Current: "develop", Web: web})))
+	assert.Equal(t, "Copy link to commit", itemLabel(BranchMenu(l, MenuCtx{Current: "develop", Web: web}), "l"))
 
 	l.PR = nil
-	assert.Equal(t, []string{"c", "m", "b", "y", "h"}, itemKeys(BranchMenu(l, "develop")))
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, ctx)))
 
 	cur := Label{Name: "develop", Kind: LabelBranch, Local: true, IsHead: true}
-	assert.Equal(t, []string{"c", "b", "y", "h"}, itemKeys(BranchMenu(cur, "develop")))
+	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "y", "h"}, itemKeys(BranchMenu(cur, ctx)))
 	// detached HEAD: nothing to merge into
-	assert.Equal(t, []string{"c", "b", "y", "h"}, itemKeys(BranchMenu(l, "")))
+	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, MenuCtx{})))
+	// a remote-only branch: no local-branch items, and no empty first group
+	rem := Label{Name: "origin/x", Kind: LabelRemote, Remote: true}
+	ri := BranchMenu(rem, ctx)
+	assert.Equal(t, []string{"c", "m", "b", "t", "T", "y", "h"}, itemKeys(ri))
+	assert.False(t, ri[0].Separator)
+	for i := 1; i < len(ri); i++ {
+		assert.False(t, ri[i].Separator && ri[i-1].Separator, "no doubled separator")
+	}
 }
 
 func TestCommitMenuItems(t *testing.T) {
 	c := git.Commit{Hash: "9b3bf3b0000000000000000000000000000000", Subject: "login form"}
-	items := CommitMenu(c, "develop")
-	assert.Equal(t, []string{"c", "p", "b", "y", "Y", "M"}, itemKeys(items))
+	ctx := MenuCtx{Current: "develop"}
+	items := CommitMenu(c, ctx)
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "y", "Y", "M"}, itemKeys(items))
 	assert.Equal(t, "Check out (detached)", itemLabel(items, "c"))
 	assert.Equal(t, "Cherry-pick onto develop", itemLabel(items, "p"))
-	assert.Equal(t, []string{"c", "b", "y", "Y", "M"}, itemKeys(CommitMenu(c, "")))
+	assert.Equal(t, "Create tag here", itemLabel(items, "t"))
+	assert.Equal(t, "Create annotated tag here", itemLabel(items, "T"))
+	assert.Equal(t, []string{"c", "b", "t", "T", "y", "Y", "M"}, itemKeys(CommitMenu(c, MenuCtx{})))
 	merge := git.Commit{Hash: c.Hash, Parents: []string{"a1", "b2"}, Subject: "Merge x"}
-	assert.Equal(t, []string{"c", "b", "y", "Y", "M"}, itemKeys(CommitMenu(merge, "develop")), "no cherry-pick for merges")
+	assert.Equal(t, []string{"c", "b", "t", "T", "y", "Y", "M"}, itemKeys(CommitMenu(merge, ctx)), "no cherry-pick for merges")
+	web := &git.WebRemote{Host: git.HostGitHub, Base: "https://github.com/o/r"}
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "y", "Y", "M", "l"}, itemKeys(CommitMenu(c, MenuCtx{Current: "develop", Web: web})))
 }
 
 // selectWhere moves the cursor to the first row satisfying pred.
@@ -111,7 +135,7 @@ func TestMenuAskWhichBranch(t *testing.T) {
 	assert.Equal(t, ModeMenu, m.mode)
 	assert.Nil(t, m.menu.choices)
 	assert.Equal(t, second, m.menu.label.Name)
-	assert.Equal(t, []string{"c", "m", "b", "y", "h"}, itemKeys(m.menu.items))
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(m.menu.items))
 
 	m = press(t, m, "esc")
 	assert.Equal(t, ModeList, m.mode)
@@ -131,7 +155,7 @@ func TestMenuOnCommitAndWIP(t *testing.T) {
 	m = press(t, m, "x")
 	require.Equal(t, ModeMenu, m.mode)
 	assert.Nil(t, m.menu.label)
-	assert.Equal(t, []string{"c", "p", "b", "y", "Y", "M"}, itemKeys(m.menu.items))
+	assert.Equal(t, []string{"c", "p", "b", "t", "T", "y", "Y", "M"}, itemKeys(m.menu.items))
 	assert.Contains(t, viewText(m), "Cherry-pick onto main")
 }
 

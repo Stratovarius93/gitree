@@ -31,6 +31,7 @@ type (
 		plan       *checkoutPlan // the checkout that ran (offered again with a stash)
 		done       string        // flashed on success
 		warn       string        // shown (and kept) in the status bar on success
+		ref        string        // the branch acted on (offered a force delete when not merged)
 	}
 	// lazygitDoneMsg is sent when lazygit exits and the TUI is back.
 	lazygitDoneMsg struct{ err error }
@@ -57,6 +58,22 @@ func (m *Model) act(op, created, at string, do func(*git.Repo) error) tea.Cmd {
 			sel, _ = repo.HeadHash()
 		}
 		return actionDoneMsg{selectHash: sel, op: op, created: created}
+	}
+}
+
+// actRef is act for a change to the ref named ref: done is flashed on
+// success, and the result (or the failure) keeps ref and at.
+func (m *Model) actRef(op, ref, done, at string, do func(*git.Repo) error) tea.Cmd {
+	run := m.act(op, "", at, do)
+	return func() tea.Msg {
+		msg := run().(actionDoneMsg)
+		msg.ref = ref
+		if msg.err == nil {
+			msg.done = done
+		} else {
+			msg.selectHash = at
+		}
+		return msg
 	}
 }
 
@@ -143,6 +160,19 @@ func (m Model) onActionDone(msg actionDoneMsg) (tea.Model, tea.Cmd) {
 			m.mode = ModeConfirm
 		}
 		return m, m.reloadAll()
+	case errors.Is(msg.err, git.ErrNotMerged) && msg.ref != "":
+		name, at := msg.ref, msg.selectHash
+		if !asking {
+			m.setStatus("action", name+" is not fully merged: nothing was deleted")
+			return m, nil
+		}
+		m.confirm = confirmState{title: "Not merged",
+			text: name + " is not fully merged. Delete it anyway? Its commits may become unreachable.",
+			yes: func(m Model) (Model, tea.Cmd) {
+				return m, m.actRef("delete", name, "deleted "+name, at, func(r *git.Repo) error { return r.DeleteBranch(name, true) })
+			}}
+		m.mode = ModeConfirm
+		return m, nil
 	case refusable(msg.err):
 		// Nothing changed: say why in a dialog, with what the user can do.
 		return m.refuseOrStatusWith(msg.op, msg.err, msg.plan), nil
@@ -271,8 +301,81 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		return m.copyText(l.PR.URL)
 	case ActOpenPR:
 		return m.openURL(l.PR.URL)
+	case ActCopyLink:
+		return m.copyText(m.menu.ctx.Web.CommitURL(c.Hash))
+	case ActRename:
+		return m.openRename(l.Name, c.Hash)
+	case ActDelete:
+		name := l.Name
+		return m.askConfirm("Confirm", "Delete branch "+name+"?", func(m Model) (Model, tea.Cmd) {
+			return m, m.actRef("delete", name, "deleted "+name, c.Hash, func(r *git.Repo) error { return r.DeleteBranch(name, false) })
+		})
+	case ActSetUpstream:
+		return m.openSetUpstream(l.Name, c.Hash)
+	case ActTag, ActTagAnnotated:
+		return m.openTag(c.Hash, it.Action == ActTagAnnotated)
 	}
 	return m, nil
+}
+
+// openRename asks for the new name of the local branch name (at hash).
+func (m Model) openRename(name, hash string) (tea.Model, tea.Cmd) {
+	return m.openInput("Rename "+name, "name: ", name, " enter rename · esc cancel ",
+		func(m Model, value string) (Model, tea.Cmd, string) {
+			to := strings.TrimSpace(value)
+			if to == name {
+				return m, nil, ""
+			}
+			if !m.repo.ValidBranchName(to) {
+				return m, nil, "invalid branch name"
+			}
+			if m.repo.BranchExists(to) {
+				return m, nil, "branch already exists"
+			}
+			cmd := m.actRef("rename", to, "renamed to "+to, hash, func(r *git.Repo) error { return r.RenameBranch(name, to) })
+			return m, cmd, ""
+		})
+}
+
+// openSetUpstream asks for the remote branch the local branch name tracks.
+func (m Model) openSetUpstream(name, hash string) (tea.Model, tea.Cmd) {
+	return m.openInput("Set upstream of "+name, "upstream: ", "origin/"+name, " enter set · esc cancel ",
+		func(m Model, value string) (Model, tea.Cmd, string) {
+			up := strings.TrimSpace(value)
+			cmd := m.actRef("set upstream", name, "upstream set to "+up, hash, func(r *git.Repo) error { return r.SetUpstream(name, up) })
+			return m, cmd, ""
+		})
+}
+
+// openTag asks for the name of a tag at hash and, when annotated, its message.
+func (m Model) openTag(hash string, annotated bool) (tea.Model, tea.Cmd) {
+	return m.openInput("Tag "+shortHash(hash), "name: ", "", " enter create · esc cancel ",
+		func(m Model, value string) (Model, tea.Cmd, string) {
+			name := strings.TrimSpace(value)
+			if !m.repo.ValidTagName(name) {
+				return m, nil, "invalid tag name"
+			}
+			if m.repo.TagExists(name) {
+				return m, nil, "tag already exists"
+			}
+			create := func(m Model, message string) (Model, tea.Cmd) {
+				return m, m.actRef("tag", name, "tag "+name+" created", hash, func(r *git.Repo) error { return r.CreateTag(name, hash, message) })
+			}
+			if !annotated {
+				nm, cmd := create(m, "")
+				return nm, cmd, ""
+			}
+			nm, cmd := m.openInput("Message for "+name, "message: ", "", " enter create · esc cancel ",
+				func(m Model, value string) (Model, tea.Cmd, string) {
+					message := strings.TrimSpace(value)
+					if message == "" {
+						return m, nil, "empty message"
+					}
+					nm, cmd := create(m, message)
+					return nm, cmd, ""
+				})
+			return nm.(Model), cmd, ""
+		})
 }
 
 // openCreateBranch asks for the name of a branch to create at hash.

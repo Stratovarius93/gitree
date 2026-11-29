@@ -62,7 +62,8 @@ func TestConfirmBeforeMerge(t *testing.T) {
 	r.Git("reset", "-q", "--hard", before)
 	m = press(t, m, "r")
 	m = selectWhere(t, m, hasLabel("feature/login"))
-	m = press(t, m, "x", "enter", "enter")
+	m = press(t, m, "x", "j") // past "Set upstream" to "Check out"
+	m = press(t, m, "enter", "enter")
 	assert.Equal(t, ModeConfirm, m.mode)
 	assert.Equal(t, before, headOf(r))
 	assert.Contains(t, viewText(m), "y yes · n/esc no")
@@ -191,7 +192,7 @@ func TestCheckoutCommitWarnsDetached(t *testing.T) {
 	assert.Equal(t, first, m.selectedHash())
 	// detached: the commit menu has no cherry-pick
 	m = press(t, m, "x")
-	assert.Equal(t, []string{"c", "b", "y", "Y", "M"}, itemKeys(m.menu.items))
+	assert.Equal(t, []string{"c", "b", "t", "T", "y", "Y", "M"}, itemKeys(m.menu.items))
 }
 
 func TestCheckoutRemoteBranch(t *testing.T) {
@@ -475,4 +476,153 @@ func TestEmptyCherryPickOffersLazygit(t *testing.T) {
 	require.Equal(t, ModeConfirm, m.mode)
 	assert.Equal(t, "Operation in progress", m.confirm.title)
 	assert.Equal(t, "cherry-pick is unfinished. Open lazygit to finish it?", m.confirm.text)
+}
+
+func TestRenameFlow(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"a": "1"})
+	r.Git("checkout", "-q", "-b", "feature")
+	tip := r.Commit("work", map[string]string{"b": "1"})
+	r.Checkout("main")
+	m := loaded(t, r)
+	m = selectWhere(t, m, hasLabel("feature"))
+
+	m = press(t, m, "x", "r")
+	require.Equal(t, ModeInput, m.mode)
+	assert.Equal(t, "Rename feature", m.input.title)
+	assert.Equal(t, "feature", m.input.field.Value())
+	m = press(t, m, "ctrl+u")
+	m = typeText(t, m, "main")
+	m = press(t, m, "enter")
+	assert.Equal(t, ModeInput, m.mode)
+	assert.Contains(t, viewText(m), "branch already exists")
+	m = press(t, m, "esc")
+
+	m = press(t, m, "x", "r", "ctrl+u")
+	m = typeText(t, m, "feature2")
+	m = press(t, m, "enter")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, tip, r.Git("rev-parse", "feature2"))
+	assert.Equal(t, "renamed to feature2", m.status)
+	assert.Equal(t, tip, m.selectedHash(), "keeps the selection")
+}
+
+func TestDeleteMergedFlow(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"a": "1"})
+	r.Branch("feature")
+	r.Commit("second", map[string]string{"a": "2"})
+	m := loaded(t, r)
+	m = selectWhere(t, m, hasLabel("feature"))
+	m = press(t, m, "x", "d")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Delete branch feature?", m.confirm.text)
+	m = press(t, m, "y")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Empty(t, r.Git("branch", "--list", "feature"))
+	assert.Equal(t, "deleted feature", m.status)
+}
+
+func TestDeleteUnmergedFlow(t *testing.T) {
+	r, _ := mergeRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, hasLabel("feature/login"))
+	m = press(t, m, "x", "d", "y")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Not merged", m.confirm.title)
+	assert.Equal(t, "feature/login is not fully merged. Delete it anyway? Its commits may become unreachable.", m.confirm.text)
+	m = press(t, m, "n")
+	assert.Equal(t, ModeList, m.mode)
+	assert.NotEmpty(t, r.Git("branch", "--list", "feature/login"))
+
+	m = press(t, m, "x", "d", "y", "y")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Empty(t, r.Git("branch", "--list", "feature/login"))
+	assert.Equal(t, "deleted feature/login", m.status)
+}
+
+func TestDeleteUnmergedNotAskingSetsHint(t *testing.T) {
+	r, _ := mergeRepo(t)
+	m := loaded(t, r)
+	m.mode = ModeHelp
+	nm, _ := m.onActionDone(actionDoneMsg{err: fmt.Errorf("%w: feature/login", git.ErrNotMerged), op: "delete", ref: "feature/login"})
+	m = nm.(Model)
+	assert.Equal(t, ModeHelp, m.mode, "no question while another view shows")
+	assert.Contains(t, m.status, "feature/login is not fully merged")
+}
+
+func TestSetUpstreamFlow(t *testing.T) {
+	bare, _ := testutil.NewOrigin(t)
+	r := testutil.Clone(t, bare)
+	r.Git("checkout", "-q", "-b", "f")
+	r.Commit("f work", map[string]string{"f": "1"})
+	r.Git("push", "-q", "origin", "f")
+	r.Checkout("main")
+	m := loaded(t, r)
+	m = selectWhere(t, m, hasLabel("f"))
+	m = press(t, m, "x", "U")
+	require.Equal(t, ModeInput, m.mode)
+	assert.Equal(t, "Set upstream of f", m.input.title)
+	assert.Equal(t, "origin/f", m.input.field.Value())
+	m = press(t, m, "enter")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, "origin/f", r.Git("rev-parse", "--abbrev-ref", "f@{u}"))
+	assert.Equal(t, "upstream set to origin/f", m.status)
+}
+
+func TestTagFlows(t *testing.T) {
+	r := testutil.NewRepo(t)
+	first := r.Commit("first", map[string]string{"a": "1"})
+	r.Commit("second", map[string]string{"a": "2"})
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+
+	m = press(t, m, "x", "t")
+	require.Equal(t, ModeInput, m.mode)
+	assert.Equal(t, "Tag "+first[:7], m.input.title)
+	m = press(t, m, "v", "1", "enter")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, first, r.Git("rev-parse", "v1"))
+	assert.Equal(t, "commit", r.Git("cat-file", "-t", "v1"), "lightweight")
+	assert.Equal(t, "tag v1 created", m.status)
+	assert.Equal(t, first, m.selectedHash())
+
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "T", "v", "2", "enter")
+	require.Equal(t, ModeInput, m.mode)
+	assert.Equal(t, "Message for v2", m.input.title)
+	m = press(t, m, "enter")
+	assert.Equal(t, ModeInput, m.mode)
+	assert.Contains(t, viewText(m), "empty message")
+	m = typeText(t, m, "notes")
+	m = press(t, m, "enter")
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, "tag", r.Git("cat-file", "-t", "v2"), "annotated")
+	assert.Equal(t, first, r.Git("rev-parse", "v2^{commit}"))
+	assert.Equal(t, "notes", r.Git("tag", "-l", "--format=%(contents:subject)", "v2"))
+
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "t", "v", "1", "enter")
+	assert.Equal(t, ModeInput, m.mode)
+	assert.Contains(t, viewText(m), "tag already exists")
+	m = press(t, m, "ctrl+u", "-", "x", "enter")
+	assert.Contains(t, viewText(m), "invalid tag name")
+}
+
+func TestCopyLink(t *testing.T) {
+	r := testutil.NewRepo(t)
+	first := r.Commit("first", map[string]string{"a": "1"})
+	r.Commit("second", map[string]string{"a": "2"})
+	r.Git("remote", "add", "origin", "git@github.com:o/r.git")
+	m := loaded(t, r)
+	fs := m.sys.(*fakeSystem)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "l")
+	assert.Equal(t, ModeList, m.mode)
+	require.NotEmpty(t, fs.copied)
+	assert.Equal(t, "https://github.com/o/r/commit/"+first, fs.copied[len(fs.copied)-1])
+
+	m = selectWhere(t, m, hasLabel("main"))
+	m = press(t, m, "x", "l")
+	assert.Equal(t, "https://github.com/o/r/commit/"+m.selectedHash(), fs.copied[len(fs.copied)-1])
 }
