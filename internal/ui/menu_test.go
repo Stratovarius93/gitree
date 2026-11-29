@@ -141,6 +141,20 @@ func TestMenuAskWhichBranch(t *testing.T) {
 	assert.Equal(t, ModeList, m.mode)
 }
 
+func TestMenuHighlightStartsOnCheckout(t *testing.T) {
+	r, _ := mergeRepo(t)
+	m := sized(loaded(t, r), 80, 8) // menu taller than the window: scrolls
+	m = selectWhere(t, m, hasLabel("feature/login"))
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	require.Equal(t, "U", m.menu.items[0].Key)
+	assert.Equal(t, ActCheckout, m.menu.items[m.menu.sel].Action)
+	assert.Contains(t, viewText(m), "Check out")
+	m = press(t, m, "k")
+	assert.Equal(t, ActSetUpstream, m.menu.items[m.menu.sel].Action, "items above stay reachable")
+	assert.Contains(t, viewText(m), "Set upstream")
+}
+
 func TestMenuOnCommitAndWIP(t *testing.T) {
 	r := testutil.NewRepo(t)
 	first := r.Commit("first", map[string]string{"a": "1"})

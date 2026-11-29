@@ -62,8 +62,7 @@ func TestConfirmBeforeMerge(t *testing.T) {
 	r.Git("reset", "-q", "--hard", before)
 	m = press(t, m, "r")
 	m = selectWhere(t, m, hasLabel("feature/login"))
-	m = press(t, m, "x", "j") // past "Set upstream" to "Check out"
-	m = press(t, m, "enter", "enter")
+	m = press(t, m, "x", "enter", "enter")
 	assert.Equal(t, ModeConfirm, m.mode)
 	assert.Equal(t, before, headOf(r))
 	assert.Contains(t, viewText(m), "y yes · n/esc no")

@@ -202,6 +202,7 @@ func (m Model) openMenu() (tea.Model, tea.Cmd) {
 	case 0:
 		m.menu.title = shortHash(r.Commit.Hash) + " " + r.Commit.Subject
 		m.menu.items = CommitMenu(*r.Commit, ctx)
+		m.menu.sel = checkoutIndex(m.menu.items)
 	case 1:
 		m.menu.chooseBranch(bs[0])
 	default:
@@ -217,7 +218,18 @@ func (s *menuState) chooseBranch(l Label) {
 	s.title = l.Name
 	s.choices = nil
 	s.items = BranchMenu(l, s.ctx)
-	s.sel, s.off = 0, 0
+	s.sel, s.off = checkoutIndex(s.items), 0
+}
+
+// checkoutIndex is where the highlight starts: on Check out, so `x enter`
+// checks out whatever items come before it.
+func checkoutIndex(items []MenuItem) int {
+	for i, it := range items {
+		if !it.Separator && it.Action == ActCheckout {
+			return i
+		}
+	}
+	return 0
 }
 
 // menuLen is the number of selectable lines (choices or items).
