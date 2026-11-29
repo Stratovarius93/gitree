@@ -156,3 +156,13 @@ func TestResetImpactNoUpstream(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ResetImpact{Leaving: 1}, imp)
 }
+
+func TestResetImpactLocalUpstream(t *testing.T) {
+	r := testutil.NewRepo(t)
+	first := r.Commit("first", map[string]string{"a": "1"})
+	r.Commit("second", map[string]string{"a": "2"})
+	r.Git("checkout", "-q", "-b", "topic", "--track", "main")
+	imp, err := openRepo(t, r.Dir).ResetImpact(first)
+	require.NoError(t, err)
+	require.Equal(t, ResetImpact{Leaving: 1}, imp, "a local upstream is not a push target")
+}

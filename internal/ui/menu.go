@@ -96,14 +96,14 @@ func tagItems() []MenuItem {
 
 // undoItems are the revert and reset items of both menus: revert when the
 // row's commit is in the checked-out branch's history (a merge commit keeps
-// the first-parent side), reset when it is a strict ancestor of HEAD.
+// its first parent), reset when it is a strict ancestor of HEAD.
 func undoItems(merge bool, ctx MenuCtx) []MenuItem {
 	if ctx.Current == "" || !ctx.InHistory {
 		return nil
 	}
 	label := "Revert"
 	if merge {
-		label = "Revert merge (keep " + ctx.Current + " side)"
+		label = "Revert merge (keep first parent)"
 	}
 	items := []MenuItem{{Key: "v", Label: label, Action: ActRevert}}
 	if !ctx.IsHead {

@@ -349,6 +349,12 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// Refusals of a reset whose confirmed facts no longer hold.
+var (
+	errResetMoved      = errors.New("the branch changed since you confirmed: nothing was done")
+	errResetNewChanges = errors.New("files changed since you confirmed: nothing was done")
+)
+
 // maxLostFiles is how many files a hard reset's question lists.
 const maxLostFiles = 8
 
@@ -367,9 +373,40 @@ func (m Model) askReset(mode git.ResetMode, hash string) (tea.Model, tea.Cmd) {
 		text += " " + strconv.Itoa(imp.OnUpstream) + " of them are on " + imp.Upstream +
 			": push will be refused afterwards (gitree never force-pushes)."
 	}
+	head, err := m.repo.HeadHash()
+	if err != nil {
+		m.setStatus("action", "error: "+err.Error())
+		return m, nil
+	}
+	lost := make(map[string]bool, len(imp.Lost))
+	for _, f := range imp.Lost {
+		lost[f] = true
+	}
+	// What was confirmed must still hold when the reset runs: the same HEAD
+	// and, for hard, no changes beyond the files listed.
+	reset := func(r *git.Repo) error {
+		now, err := r.HeadHash()
+		if err != nil {
+			return err
+		}
+		if now != head {
+			return errResetMoved
+		}
+		if mode == git.ResetHard {
+			changes, err := r.TrackedChanges()
+			if err != nil {
+				return err
+			}
+			for _, c := range changes {
+				if !lost[c.Path] {
+					return errResetNewChanges
+				}
+			}
+		}
+		return r.Reset(mode, hash)
+	}
 	run := func(m Model) (Model, tea.Cmd) {
-		return m, m.actRef("reset", cur, "reset to "+short+" ("+string(mode)+")", "",
-			onBranch(cur, func(r *git.Repo) error { return r.Reset(mode, hash) }))
+		return m, m.actRef("reset", cur, "reset to "+short+" ("+string(mode)+")", "", onBranch(cur, reset))
 	}
 	if mode != git.ResetHard || len(imp.Lost) == 0 {
 		return m.askConfirm("Confirm", text, run)

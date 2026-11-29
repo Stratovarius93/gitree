@@ -85,7 +85,7 @@ func (r *Repo) Reset(mode ResetMode, hash string) error {
 type ResetImpact struct {
 	Leaving    int      // commits that would leave the branch
 	OnUpstream int      // of those, commits already on Upstream
-	Upstream   string   // short upstream name; "" when none or gone
+	Upstream   string   // short upstream name; "" when none, gone or local
 	Lost       []string // tracked paths with uncommitted changes
 }
 
@@ -115,7 +115,8 @@ func (r *Repo) ResetImpact(hash string) (ResetImpact, error) {
 		if err != nil {
 			return imp, err
 		}
-		if t, ok := tr[cur]; ok && !t.Gone {
+		// a local upstream (remote ".") is not where pushes go
+		if t, ok := tr[cur]; ok && !t.Gone && t.Remote != "." {
 			unpushed, err := count("HEAD", "^"+hash, "^"+t.Upstream)
 			if err != nil {
 				return imp, err

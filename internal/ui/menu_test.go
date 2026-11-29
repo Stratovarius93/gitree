@@ -304,5 +304,5 @@ func TestMenuRevertResetItems(t *testing.T) {
 	}
 
 	merge := git.Commit{Hash: c.Hash, Parents: []string{"a1", "b2"}, Subject: "Merge x"}
-	assert.Equal(t, "Revert merge (keep main side)", itemLabel(CommitMenu(merge, in), "v"))
+	assert.Equal(t, "Revert merge (keep first parent)", itemLabel(CommitMenu(merge, in), "v"))
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/Stratovarius93/gitree/internal/git"
@@ -761,4 +762,55 @@ func TestResetBranchChanged(t *testing.T) {
 	assert.Contains(t, m.status, "current branch is other, not main")
 	assert.Equal(t, before, headOf(r))
 	assert.Equal(t, before, r.Git("rev-parse", "main"))
+}
+
+func TestResetHardRefusesNewChanges(t *testing.T) {
+	r, first, _, third := undoRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "h")
+	require.Equal(t, ModeConfirm, m.mode)
+	require.NotContains(t, m.confirm.text, "a.txt", "clean tree: nothing listed")
+	writeFile(t, r, "a.txt", "dirty")
+	m = press(t, m, "y")
+	assert.Equal(t, third, headOf(r))
+	assert.Contains(t, r.Git("status", "--porcelain"), "a.txt")
+	assert.Contains(t, m.status, "nothing was done")
+}
+
+func TestResetRefusesMovedHead(t *testing.T) {
+	r, first, _, _ := undoRepo(t)
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(first))
+	m = press(t, m, "x", "s", "m")
+	require.Equal(t, ModeConfirm, m.mode)
+	moved := r.Commit("fourth", map[string]string{"c.txt": "1"})
+	m = press(t, m, "y")
+	assert.Equal(t, moved, headOf(r))
+	assert.Contains(t, m.status, "the branch changed since you confirmed: nothing was done")
+}
+
+func TestRevertMergeFromHeadRow(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"a": "1"})
+	r.Git("checkout", "-q", "-b", "feature")
+	r.Commit("feature work", map[string]string{"feature.txt": "1"})
+	r.Checkout("main")
+	r.Commit("main work", map[string]string{"m.txt": "1"})
+	merge := r.Merge("feature", "Merge feature")
+	m := loaded(t, r)
+	m = selectWhere(t, m, atHash(merge))
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	keys := itemKeys(m.menu.items)
+	assert.Contains(t, keys, "v")
+	assert.NotContains(t, keys, "s", "no reset to HEAD itself")
+	assert.Equal(t, "Revert merge (keep first parent)", itemLabel(m.menu.items, "v"))
+	m = press(t, m, "v")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Equal(t, "Revert "+merge[:7]+" on main?", m.confirm.text)
+	m = press(t, m, "y")
+	assert.Equal(t, `Revert "Merge feature"`, r.Git("log", "-1", "--format=%s"))
+	assert.NoFileExists(t, filepath.Join(r.Dir, "feature.txt"))
+	assert.FileExists(t, filepath.Join(r.Dir, "m.txt"))
 }
