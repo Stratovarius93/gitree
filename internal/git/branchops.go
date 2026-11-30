@@ -87,3 +87,22 @@ func (r *Repo) CreateTag(name, at, message string) error {
 	}
 	return r.mutate("tag "+name, "tag", "-a", "-m", message, "--", name, at)
 }
+
+// RemoteBranchExists reports whether remoteRef ("origin/feature") exists under
+// refs/remotes/.
+func (r *Repo) RemoteBranchExists(remoteRef string) bool {
+	if remoteRef == "" || strings.HasPrefix(remoteRef, "-") || !strings.Contains(remoteRef, "/") {
+		return false
+	}
+	_, err := r.run("rev-parse", "--verify", "-q", "refs/remotes/"+remoteRef)
+	return err == nil
+}
+
+// IsBranchMergedToHead reports whether local branch name is an ancestor of HEAD.
+func (r *Repo) IsBranchMergedToHead(name string) bool {
+	if name == "" || strings.HasPrefix(name, "-") {
+		return false
+	}
+	_, err := r.run("merge-base", "--is-ancestor", "refs/heads/"+name, "HEAD")
+	return err == nil
+}

@@ -38,6 +38,16 @@ type wipPushState struct {
 	err     string
 }
 
+// wipConfirmState is a centered confirmation or notice modal stacked over // WIP
+// (used by d / D file discard actions).
+type wipConfirmState struct {
+	title   string
+	text    string
+	yesOnly bool
+	info    bool
+	run     func(Model) (Model, tea.Cmd)
+}
+
 type (
 	wipStageDoneMsg struct {
 		focusPane previewPane // -1 keeps current focus
@@ -152,6 +162,14 @@ func (m Model) updateWIPPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case msg.String() == "a":
 		if p.focus != paneDiff {
 			return m.toggleStageAll()
+		}
+	case msg.String() == "d":
+		if p.focus != paneDiff {
+			return m.askWIPDiscardSelected()
+		}
+	case msg.String() == "D":
+		if p.focus != paneDiff {
+			return m.askWIPDiscardAll()
 		}
 	}
 
@@ -721,6 +739,152 @@ func (m Model) pushModalWindow() (floatWin, bool) {
 		content = keepFooter(content, avail)
 	}
 	win, ok := m.fitFloat(title, content, 4)
+	if !ok {
+		return win, false
+	}
+	win.body = content[:min(len(content), max(win.h-2, 0))]
+	return win, true
+}
+
+func (m Model) askWIPDiscardSelected() (tea.Model, tea.Cmd) {
+	p := &m.preview
+	if p.mutating {
+		return m, nil
+	}
+	repo := m.repo
+	if p.focus == paneChanges {
+		if p.uSel < 0 || p.uSel >= len(p.unstaged) {
+			return m, nil
+		}
+		f := p.unstaged[p.uSel]
+		title := "Discard changes"
+		text := "Discard unstaged changes to " + git.SanitizeLine(fileLabel(f)) + "?"
+		if f.Status == '?' {
+			title = "Delete untracked file"
+			text = "Delete untracked file " + git.SanitizeLine(f.Path) + "? This cannot be undone."
+		}
+		nextFocus := previewPane(-1)
+		if len(p.unstaged) == 1 && p.wipBottomLen() > 0 {
+			nextFocus = paneStaged
+		}
+		p.confirm = &wipConfirmState{
+			title: title,
+			text:  text,
+			run: func(m Model) (Model, tea.Cmd) {
+				m.preview.mutating = true
+				return m, func() tea.Msg {
+					return wipStageDoneMsg{focusPane: nextFocus, err: repo.DiscardUnstaged(f)}
+				}
+			},
+		}
+		return m, nil
+	}
+	if p.focus == paneStaged {
+		if p.sSel >= 0 && p.sSel < len(p.staged) {
+			f := p.staged[p.sSel]
+			nextFocus := previewPane(-1)
+			if len(p.staged) == 1 && len(p.committed) == 0 && len(p.unstaged) > 0 {
+				nextFocus = paneChanges
+			}
+			p.confirm = &wipConfirmState{
+				title: "Discard staged changes",
+				text:  "Discard staged changes to " + git.SanitizeLine(fileLabel(f)) + "? This cannot be undone.",
+				run: func(m Model) (Model, tea.Cmd) {
+					m.preview.mutating = true
+					return m, func() tea.Msg {
+						return wipStageDoneMsg{focusPane: nextFocus, err: repo.DiscardStaged(f)}
+					}
+				},
+			}
+			return m, nil
+		}
+		if p.sSel >= len(p.staged) && p.sSel < p.wipBottomLen() {
+			p.confirm = &wipConfirmState{
+				title: "Already committed",
+				text:  "This file is already committed locally. Close // WIP and use x → Reset or Revert on the commit graph to undo a commit.",
+				info:  true,
+			}
+			return m, nil
+		}
+	}
+	return m, nil
+}
+
+func (m Model) askWIPDiscardAll() (tea.Model, tea.Cmd) {
+	p := &m.preview
+	if p.mutating {
+		return m, nil
+	}
+	total := len(p.files)
+	if total == 0 {
+		return m, nil
+	}
+	repo := m.repo
+	p.confirm = &wipConfirmState{
+		title:   "Discard all changes",
+		text:    "Discard ALL uncommitted and untracked changes (" + plural(total, "file") + ")? This cannot be undone.",
+		yesOnly: true,
+		run: func(m Model) (Model, tea.Cmd) {
+			m.preview.mutating = true
+			return m, func() tea.Msg {
+				return wipStageDoneMsg{focusPane: paneChanges, err: repo.DiscardAll()}
+			}
+		},
+	}
+	return m, nil
+}
+
+func (m Model) updateWIPConfirmModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyCtrlC {
+		return m, tea.Quit
+	}
+	cs := m.preview.confirm
+	if cs == nil {
+		return m, nil
+	}
+	if cs.info {
+		if key.Matches(msg, keys.Enter) || key.Matches(msg, keys.Space) || key.Matches(msg, keys.Esc) || msg.String() == "n" {
+			m.preview.confirm = nil
+		}
+		return m, nil
+	}
+	switch {
+	case msg.String() == "y", (!cs.yesOnly && key.Matches(msg, keys.Enter)):
+		run := cs.run
+		m.preview.confirm = nil
+		if run != nil {
+			return run(m)
+		}
+	case msg.String() == "n", key.Matches(msg, keys.Esc):
+		m.preview.confirm = nil
+	}
+	return m, nil
+}
+
+func (m Model) wipConfirmWindow() (floatWin, bool) {
+	cs := m.preview.confirm
+	if cs == nil {
+		return floatWin{}, false
+	}
+	wrapW := max(min(dialogWrap, m.width-8), 16)
+	var content []string
+	for _, l := range strings.Split(ansi.Wordwrap(cs.text, wrapW, ""), "\n") {
+		content = append(content, " "+l+" ")
+	}
+	var foot string
+	switch {
+	case cs.info:
+		foot = " enter/esc close "
+	case cs.yesOnly:
+		foot = " y yes · n/esc no "
+	default:
+		foot = " y/enter confirm · n/esc cancel "
+	}
+	content = append(content, "", floatMuted.Render(foot))
+	if avail := m.height - statusLines - 2; avail > 0 && len(content) > avail {
+		content = keepFooter(content, avail)
+	}
+	win, ok := m.fitFloat(cs.title, content, 2)
 	if !ok {
 		return win, false
 	}

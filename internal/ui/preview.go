@@ -85,6 +85,7 @@ type previewState struct {
 	commitErr    string
 	mutating     bool
 	push         *wipPushState
+	confirm      *wipConfirmState
 
 	vp          viewport.Model // live diff of the selected file
 	diffLoading bool
@@ -100,13 +101,13 @@ func (p previewState) hash() string {
 }
 
 // keepWIPOpen reports whether an open // WIP window has active session state
-// (committed files awaiting push, an open push modal, or a draft message) and
+// (committed files awaiting push, an open modal, or a draft message) and
 // must remain open even if WorkingFiles becomes empty.
 func (p previewState) keepWIPOpen() bool {
 	if p.key != wipKey {
 		return false
 	}
-	return len(p.committed) > 0 || p.push != nil || p.mutating ||
+	return len(p.committed) > 0 || p.push != nil || p.confirm != nil || p.mutating ||
 		p.focus == paneCommit || strings.TrimSpace(p.commitInput.Value()) != ""
 }
 
@@ -410,6 +411,9 @@ func (m Model) updatePreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.preview.push != nil {
 		return m.updateWIPPushModal(msg)
 	}
+	if m.preview.confirm != nil {
+		return m.updateWIPConfirmModal(msg)
+	}
 	if m.preview.commit == nil && m.preview.focus == paneCommit {
 		return m.updateWIPCommitInput(msg)
 	}
@@ -611,7 +615,7 @@ func (m Model) previewFooterText(iw int) string {
 	case p.commit == nil && p.focus == paneDiff:
 		hint = " j/k scroll diff · ctrl+d/u page · tab next pane · c commit · p push · esc back"
 	case p.commit == nil:
-		hint = " j/k move · space stage/unstage · a stage all · tab pane · c commit · p push · esc close"
+		hint = " j/k move · space stage · a all · d/D discard · tab pane · c commit · p push · esc close"
 	case p.focus == paneDiff:
 		hint = " j/k scroll diff · ctrl+d/u page · tab/esc back to files"
 	default:

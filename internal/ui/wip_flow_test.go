@@ -172,3 +172,103 @@ func TestWIPPushFailureKeepsWIPOpen(t *testing.T) {
 	assert.Nil(t, m.preview.push)
 	assert.Len(t, m.preview.committed, 1)
 }
+
+func TestWIPDiscardSelectedAndDiscardAll(t *testing.T) {
+	noDelta(t)
+	r := testutil.NewRepo(t)
+	r.Commit("base", map[string]string{"mod.txt": "orig\n", "keep.txt": "keep\n"})
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "mod.txt"), []byte("dirty\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "new.txt"), []byte("untracked\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "staged.txt"), []byte("staged\n"), 0o644))
+	r.Git("add", "staged.txt")
+
+	m := press(t, sized(loaded(t, r), 130, 34), "space")
+	require.Equal(t, ModePreviewFiles, m.mode)
+	require.Len(t, m.preview.unstaged, 2)
+	require.Len(t, m.preview.staged, 1)
+
+	// 1. Cancel discard with 'n' leaves file untouched
+	m = press(t, m, "d")
+	require.NotNil(t, m.preview.confirm)
+	assert.Contains(t, viewText(m), "Discard unstaged changes to mod.txt?")
+	m = press(t, m, "n")
+	assert.Nil(t, m.preview.confirm)
+	assert.Len(t, m.preview.unstaged, 2)
+
+	// 2. Confirm discard on tracked file ('mod.txt') with 'y'
+	m = press(t, m, "d", "y")
+	require.Len(t, m.preview.unstaged, 1)
+	assert.Equal(t, "new.txt", m.preview.unstaged[0].Path)
+	b, err := os.ReadFile(filepath.Join(r.Dir, "mod.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "orig\n", string(b))
+
+	// 3. Confirm delete on untracked file ('new.txt') with 'enter' -> focus moves to Staged
+	m = press(t, m, "d")
+	require.NotNil(t, m.preview.confirm)
+	assert.Contains(t, viewText(m), "Delete untracked file new.txt?")
+	m = press(t, m, "enter")
+	assert.Empty(t, m.preview.unstaged)
+	assert.Equal(t, paneStaged, m.preview.focus)
+	_, err = os.Stat(filepath.Join(r.Dir, "new.txt"))
+	assert.True(t, os.IsNotExist(err))
+
+	// 4. Add more dirty files and run 'D' (Discard All) -> closes // WIP back to ModeList
+	require.NoError(t, os.WriteFile(filepath.Join(r.Dir, "extra.txt"), []byte("x\n"), 0o644))
+	m = settle(t, m, m.loadPreviewFiles(true))
+	m = press(t, m, "D")
+	require.NotNil(t, m.preview.confirm)
+	assert.Contains(t, viewText(m), "Discard ALL uncommitted and untracked changes")
+	// Enter does not confirm DiscardAll (yesOnly); 'y' confirms
+	m = press(t, m, "enter")
+	require.NotNil(t, m.preview.confirm)
+	m = press(t, m, "y")
+	assert.Equal(t, ModeList, m.mode, "all WIP changes discarded -> closes WIP window cleanly")
+	assert.Empty(t, r.Git("status", "--porcelain"))
+}
+
+func TestMenuDeleteSubmenuLocalRemoteBothAndCurrentRefusal(t *testing.T) {
+	bare, seed := testutil.NewOrigin(t)
+	seed.Git("checkout", "-q", "-b", "feat")
+	seed.Commit("feat-base", map[string]string{"f.txt": "1\n"})
+	seed.Git("push", "-q", "-u", "origin", "feat")
+
+	c := testutil.Clone(t, bare)
+	c.Git("checkout", "-q", "feat")
+	// Advance local 'feat' ahead of 'origin/feat' by 1 commit (↑1)
+	c.Commit("ahead-commit", map[string]string{"f.txt": "2\n"})
+	c.Git("checkout", "-q", "main")
+
+	m := loaded(t, c)
+	// 1. Attempting to delete checked-out 'main' local branch shows GitKraken-style refusal
+	m = selectWhere(t, m, hasLabel("main"))
+	m = press(t, m, "x", "d")
+	require.Equal(t, ModeMenu, m.mode, "opens Delete main submenu because origin/main exists")
+	assert.Equal(t, []string{"d", "D"}, itemKeys(m.menu.items), "no 'b' (delete both) on checked-out branch")
+	m = press(t, m, "d")
+	require.Equal(t, ModeNotice, m.mode)
+	assert.Contains(t, viewText(m), "Can't delete branch")
+	assert.Contains(t, viewText(m), "main is currently checked out")
+	m = press(t, m, "esc")
+
+	// 2. Select 'feat' (which is ahead ↑1 of 'origin/feat'): remoteSide STILL detects 'origin/feat'!
+	m = selectWhere(t, m, hasLabel("feat"))
+	m = press(t, m, "x", "d")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, "Delete feat", m.menu.title)
+	assert.Equal(t, []string{"d", "D", "b"}, itemKeys(m.menu.items))
+
+	// Choose 'b' (Delete both local & remote) -> asks initial confirm, then Not merged confirm, then deletes both!
+	m = press(t, m, "b")
+	require.Equal(t, ModeConfirm, m.mode)
+	assert.Contains(t, m.confirm.text, "Delete local branch feat and origin/feat on the remote?")
+	m = press(t, m, "y")
+	require.Equal(t, ModeConfirm, m.mode, "unmerged local branch asks a second time before deleting both")
+	assert.Equal(t, "Not merged", m.confirm.title)
+	m = press(t, m, "y")
+
+	assert.Equal(t, ModeList, m.mode)
+	assert.Equal(t, "deleted feat and origin/feat", m.status)
+	assert.Empty(t, c.Git("branch", "--list", "feat"))
+	assert.Empty(t, c.Git("ls-remote", "--heads", bare, "feat"))
+}

@@ -35,7 +35,9 @@ const (
 	ActSetUpstream
 	ActRename
 	ActDelete
+	ActDeleteLocal
 	ActDeleteRemote
+	ActDeleteBoth
 	ActTag
 	ActTagAnnotated
 	ActCopyLink
@@ -121,11 +123,32 @@ func resetItems() []MenuItem {
 	}
 }
 
+// deleteItems are the Lazygit-style branch deletion submenu items when both
+// local and remote options exist.
+func deleteItems(l Label, ctx MenuCtx) []MenuItem {
+	var items []MenuItem
+	if l.Kind == LabelBranch && l.Local {
+		label := "Delete local branch " + l.Name
+		if l.Name == ctx.Current {
+			label += " (checked out)"
+		}
+		items = append(items, MenuItem{Key: "d", Label: label, Action: ActDeleteLocal})
+	}
+	if ctx.RemoteDel != "" {
+		items = append(items, MenuItem{Key: "D", Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote})
+		if l.Kind == LabelBranch && l.Local && l.Name != ctx.Current {
+			items = append(items, MenuItem{Key: "b", Label: "Delete both (" + l.Name + " + " + ctx.RemoteDel + ")", Action: ActDeleteBoth})
+		}
+	}
+	return items
+}
+
 // BranchMenu is the menu for branch l. Pull, push and push+PR are offered
 // only on the checked-out branch (push+PR when ctx.CanPR); merge only into
-// another, checked-out branch; upstream, rename and delete only for a local
-// branch (delete not for the checked-out one); remote delete of ctx.RemoteDel
-// when set (`D`, or `d` on a remote-only label); the PR items only when l has a PR.
+// another, checked-out branch; upstream, rename and delete for a local branch
+// (with a Lazygit-style submenu when a remote counterpart exists); remote
+// delete of ctx.RemoteDel when set (`D`, or `d` on a remote-only label); the
+// PR items only when l has a PR.
 func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	local := l.Kind == LabelBranch && l.Local
 	current := l.Name == ctx.Current
@@ -141,10 +164,14 @@ func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	}
 	if local {
 		track = append(track, MenuItem{Key: "U", Label: "Set upstream", Action: ActSetUpstream})
-		manage = append(manage, MenuItem{Key: "r", Label: "Rename", Action: ActRename})
-		if !current {
-			manage = append(manage, MenuItem{Key: "d", Label: "Delete", Action: ActDelete})
+		delLabel := "Delete"
+		if ctx.RemoteDel != "" {
+			delLabel = "Delete…"
 		}
+		manage = append(manage,
+			MenuItem{Key: "r", Label: "Rename", Action: ActRename},
+			MenuItem{Key: "d", Label: delLabel, Action: ActDelete},
+		)
 	}
 	if ctx.RemoteDel != "" {
 		k := "D"
@@ -290,19 +317,25 @@ func (m Model) labelCtx(ctx MenuCtx, l Label) MenuCtx {
 }
 
 // remoteSide is the remote branch of label l: the ref itself for a
-// remote-only label, the upstream of a local branch shown with it when that
-// is a same-named branch on a real remote (never a differently named one,
-// nor a local branch it tracks).
+// remote-only label, the upstream of a local branch when that is a live
+// same-named branch on a real remote (even when ahead or behind), or
+// origin/<name> when that remote-tracking branch exists.
 func (m Model) remoteSide(l Label) (remote, branch string, ok bool) {
 	switch {
 	case l.Kind == LabelRemote:
 		return m.repo.SplitRemoteRef(l.Name)
-	case l.Kind == LabelBranch && l.Remote:
-		t, found := m.track[l.Name]
-		if !found || t.Remote == "" || t.Remote == "." || t.UpstreamBranch != l.Name {
-			return "", "", false
+	case l.Kind == LabelBranch:
+		if t, found := m.track[l.Name]; found {
+			if t.Gone {
+				return "", "", false
+			}
+			if t.Remote != "" && t.Remote != "." && t.UpstreamBranch == l.Name {
+				return t.Remote, t.UpstreamBranch, true
+			}
 		}
-		return t.Remote, t.UpstreamBranch, true
+		if m.repo != nil && m.repo.RemoteBranchExists("origin/"+l.Name) {
+			return "origin", l.Name, true
+		}
 	}
 	return "", "", false
 }

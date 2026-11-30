@@ -241,6 +241,64 @@ func (m Model) askDeleteRemote(l Label) (tea.Model, tea.Cmd) {
 		})
 }
 
+// askDeleteBoth confirms deleting both the local branch and its remote
+// counterpart, asking a second time if the local branch is not merged into HEAD.
+func (m Model) askDeleteBoth(l Label, hash string) (tea.Model, tea.Cmd) {
+	if m.acting {
+		return m, m.flash("action", statusBusy)
+	}
+	if l.Name != "" && l.Name == m.branch {
+		return m.refuse("delete", errDeleteCurrent), nil
+	}
+	if m.fetching {
+		return m.refuse("delete", errFetching), nil
+	}
+	remote, rBranch, ok := m.remoteSide(l)
+	if !ok {
+		return m.askDeleteLocal(l.Name, hash)
+	}
+	localName := l.Name
+	remoteName := remote + "/" + rBranch
+	runBoth := func(m Model) (Model, tea.Cmd) {
+		if m.fetching {
+			return m.refuse("delete", errFetching), nil
+		}
+		if localName == m.branch {
+			return m.refuse("delete", errDeleteCurrent), nil
+		}
+		m.pendingSelect = hash
+		return m, m.actNet("delete", "deleting…", func(ctx context.Context, r *git.Repo) (string, error) {
+			cur, err := r.CurrentBranchRaw()
+			if err != nil {
+				return "", err
+			}
+			if cur == localName {
+				return "", errDeleteCurrent
+			}
+			if err := r.DeleteRemoteBranch(ctx, remote, rBranch); err != nil {
+				return "", err
+			}
+			if err := r.DeleteBranch(localName, true); err != nil {
+				return "", err
+			}
+			return "deleted " + localName + " and " + remoteName, nil
+		})
+	}
+	return m.askConfirm("Delete local & remote", "Delete local branch "+localName+" and "+remoteName+" on the remote? Anyone else using the remote branch loses it.",
+		func(m Model) (Model, tea.Cmd) {
+			if !m.repo.IsBranchMergedToHead(localName) {
+				m.confirm = confirmState{
+					title: "Not merged",
+					text:  localName + " is not fully merged. Delete both " + localName + " and " + remoteName + " anyway? Its commits may become unreachable.",
+					yes:   runBoth,
+				}
+				m.mode = ModeConfirm
+				return m, nil
+			}
+			return runBoth(m)
+		})
+}
+
 // checkBranch fails when the current branch is no longer the confirmed one.
 func checkBranch(r *git.Repo, expected string) error {
 	return onBranch(expected, func(*git.Repo) error { return nil })(r)

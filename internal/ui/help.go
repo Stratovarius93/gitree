@@ -42,6 +42,7 @@ func helpLines() []string {
 		" "+bold.Render(padTo("j/k", helpKeyWidth))+" Move cursor and preview file diff on the right",
 		" "+bold.Render(padTo("tab", helpKeyWidth))+" Switch between Changes, Staged, and Diff scroll",
 		" "+bold.Render(padTo("space/a", helpKeyWidth))+" Stage or unstage selected file / all files (in // WIP)",
+		" "+bold.Render(padTo("d / D", helpKeyWidth))+" Discard/delete selected file or all changes (in // WIP)",
 		" "+bold.Render(padTo("c / p", helpKeyWidth))+" Write commit message (enter commits) · push with log")
 	lines = append(lines, "", bold.Render(" PR icons"), "")
 	for _, e := range prLegend {

@@ -202,6 +202,11 @@ func (m *Model) refreshPanels() tea.Cmd {
 		if m.preview.keepWIPOpen() {
 			return m.loadPreviewFiles(true)
 		}
+		if m.preview.key == wipKey && key != wipKey {
+			m.mode = ModeList
+			m.preview = previewState{}
+			return nil
+		}
 		if key != m.preview.key {
 			next, cmd := m.openPreview()
 			*m = next.(Model)
@@ -232,6 +237,11 @@ func (m *Model) syncPanels() tea.Cmd {
 		m.recomposeDetail()
 	case ModePreviewFiles, ModePreviewDiff:
 		if m.preview.keepWIPOpen() {
+			return nil
+		}
+		if m.preview.key == wipKey && key != wipKey {
+			m.mode = ModeList
+			m.preview = previewState{}
 			return nil
 		}
 		if key != m.preview.key {

@@ -66,7 +66,7 @@ Or download a prebuilt binary for Linux or macOS (amd64 and arm64) from the
 for example on Linux (x86-64):
 
 ```sh
-VERSION=0.8.0  # the latest release, without the "v"
+VERSION=0.9.0  # the latest release, without the "v"
 curl -sL "https://github.com/Stratovarius93/gitree/releases/download/v${VERSION}/gitree_${VERSION}_linux_amd64.tar.gz" | tar -xz gitree
 sudo mv gitree /usr/local/bin/
 ```
@@ -125,7 +125,7 @@ The in-app help (`?`) shows the same table.
 | `enter` | Open / close commit detail |
 | `tab` | Switch focus |
 | `esc` | Close |
-| `space` | Split preview (files on the left, live diff on the right with `j`/`k`; on `// WIP`: `space`/`a` stages or unstages, `tab` switches panes, `c` commits, `p` pushes with log) |
+| `space` | Split preview (files on the left, live diff on the right with `j`/`k`; on `// WIP`: `space`/`a` stages or unstages, `d`/`D` discards file or all changes, `tab` switches panes, `c` commits, `p` pushes with log) |
 | `x` | Action menu |
 | `c` | Check out the selected branch (asks which when the row has several; a commit without branches is checked out detached). Always asks first: only `y` confirms |
 | `y` | Copy branch name or hash |
@@ -161,8 +161,8 @@ Branch menu:
 | `s` | Reset the current branch to here: soft, mixed or hard (warns when commits are already pushed; with uncommitted changes (or untracked files it would overwrite), hard lists them and asks twice; refused if HEAD (or, for hard, those files) changed since confirming) | the commit is an ancestor of the checked-out branch's tip |
 | `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
 | `r` | Rename | local branch |
-| `d` | Delete (`git branch -d`; asks again before `-D` if not merged) | local branch, not the checked-out one |
-| `D` | Delete the branch's same-named upstream on the remote (`git push --delete`) | local branch whose upstream is a same-named remote branch |
+| `d` | Delete (`d` local, `D` remote, or `b` both when a remote counterpart exists; asks again before `-D` if not merged) | local branch |
+| `D` | Delete the branch's same-named remote branch (`git push --delete`) | local branch with a remote counterpart |
 | `d` | Delete remote branch | remote-only branch |
 | `y` / `h` | Copy branch name / hash | always |
 | `l` | Copy link to commit | origin is GitHub, GitLab or Bitbucket |

@@ -307,10 +307,16 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 	case ActRename:
 		return m.openRename(l.Name, c.Hash)
 	case ActDelete:
-		name := l.Name
-		return m.askConfirm("Confirm", "Delete branch "+name+"?", func(m Model) (Model, tea.Cmd) {
-			return m, m.actRef("delete", name, "deleted "+name, c.Hash, func(r *git.Repo) error { return r.DeleteBranch(name, false) })
-		})
+		if m.menu.ctx.RemoteDel != "" {
+			m.menu.title = "Delete " + l.Name
+			m.menu.items = deleteItems(*l, m.menu.ctx)
+			m.menu.sel, m.menu.off = 0, 0
+			m.mode = ModeMenu
+			return m, nil
+		}
+		return m.askDeleteLocal(l.Name, c.Hash)
+	case ActDeleteLocal:
+		return m.askDeleteLocal(l.Name, c.Hash)
 	case ActSetUpstream:
 		return m.openSetUpstream(l.Name, c.Hash)
 	case ActPull:
@@ -321,6 +327,8 @@ func (m Model) runMenuItem(it MenuItem) (tea.Model, tea.Cmd) {
 		return m.askPushPR()
 	case ActDeleteRemote:
 		return m.askDeleteRemote(*l)
+	case ActDeleteBoth:
+		return m.askDeleteBoth(*l, c.Hash)
 	case ActTag, ActTagAnnotated:
 		return m.openTag(c.Hash, it.Action == ActTagAnnotated)
 	case ActRevert:
@@ -515,4 +523,18 @@ func leaveVerb(n int) string {
 		return " leaves"
 	}
 	return " leave"
+}
+
+// askDeleteLocal confirms deleting local branch name, or refuses with
+// errDeleteCurrent when name is currently checked out.
+func (m Model) askDeleteLocal(name, hash string) (tea.Model, tea.Cmd) {
+	if name != "" && name == m.branch {
+		return m.refuse("delete", errDeleteCurrent), nil
+	}
+	return m.askConfirm("Confirm", "Delete branch "+name+"?", func(m Model) (Model, tea.Cmd) {
+		if name == m.branch {
+			return m.refuse("delete", errDeleteCurrent), nil
+		}
+		return m, m.actRef("delete", name, "deleted "+name, hash, func(r *git.Repo) error { return r.DeleteBranch(name, false) })
+	})
 }

@@ -39,18 +39,21 @@ const noticeMaxFiles = 8
 // errFetching refuses a pull or push while a fetch updates the same refs.
 var errFetching = errors.New(statusFetching)
 
+// errDeleteCurrent refuses deleting the currently checked-out local branch.
+var errDeleteCurrent = errors.New("cannot delete the checked-out branch")
+
 // opTitles name the dialog of each refused operation.
 var opTitles = map[string]string{
 	"pull": "Can't pull", "push": "Can't push", "checkout": "Can't check out",
 	"merge": "Can't merge", "cherry-pick": "Can't cherry-pick", "branch": "Can't create branch",
-	"revert": "Can't revert", "reset": "Can't reset",
+	"revert": "Can't revert", "reset": "Can't reset", "delete": "Can't delete branch",
 }
 
 // refusedBeforeGit reports whether err is a refusal made before git ran
 // (nothing changed), which gets a dialog rather than a status line.
 func refusedBeforeGit(err error) bool {
 	for _, e := range []error{git.ErrDirty, git.ErrInProgress, git.ErrDiverged, git.ErrDetached,
-		git.ErrNoUpstream, git.ErrNothingToPush, git.ErrControlName, errFetching} {
+		git.ErrNoUpstream, git.ErrNothingToPush, git.ErrControlName, errFetching, errDeleteCurrent} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -171,6 +174,11 @@ func (m Model) refuseWith(op string, err error, plan *checkoutPlan) Model {
 	case errors.Is(err, errFetching):
 		n.text = "A fetch is in progress and updates the same remote branches."
 		n.opts = []noticeOption{{label: "Wait a moment and try again"}}
+	case errors.Is(err, errDeleteCurrent):
+		n.text = m.branch + " is currently checked out: check out another branch before deleting it."
+		n.opts = []noticeOption{
+			{key: "b", label: "Find another branch to check out", run: asModel(Model.openPicker)},
+		}
 	case errors.Is(err, git.ErrDetached):
 		n.text = "HEAD is detached: there is no current branch to " + op + "."
 		if op == "merge" || op == "cherry-pick" {

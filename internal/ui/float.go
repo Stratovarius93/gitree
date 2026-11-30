@@ -35,10 +35,15 @@ func (m Model) floatWindow() (floatWin, bool) {
 }
 
 // subFloatWindow is an optional secondary modal stacked above floatWindow
-// (used by the centered Push progress/result modal over // WIP).
+// (used by centered Push and Discard modals over // WIP).
 func (m Model) subFloatWindow() (floatWin, bool) {
-	if (m.mode == ModePreviewFiles || m.mode == ModePreviewDiff) && m.preview.push != nil {
-		return m.pushModalWindow()
+	if m.mode == ModePreviewFiles || m.mode == ModePreviewDiff {
+		if m.preview.push != nil {
+			return m.pushModalWindow()
+		}
+		if m.preview.confirm != nil {
+			return m.wipConfirmWindow()
+		}
 	}
 	return floatWin{}, false
 }

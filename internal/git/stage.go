@@ -3,6 +3,8 @@ package git
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -13,6 +15,25 @@ var ErrEmptyCommitMsg = errors.New("commit message cannot be empty")
 func (r *Repo) hasHead() bool {
 	_, err := r.run("rev-parse", "--verify", "-q", "HEAD")
 	return err == nil
+}
+
+func (r *Repo) inHead(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := r.run("cat-file", "-e", "HEAD:"+filepath.ToSlash(path))
+	return err == nil
+}
+
+func (r *Repo) safeWorktreePath(rel string) (string, error) {
+	if rel == "" {
+		return "", errors.New("empty file path")
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid relative file path")
+	}
+	return filepath.Join(r.root, clean), nil
 }
 
 // StageFile stages changes for path (and oldPath when staging a rename).
@@ -58,6 +79,64 @@ func (r *Repo) UnstageAll() error {
 		return r.mutate("reset", "reset", "-q", "HEAD")
 	}
 	return r.mutate("rm --cached", "rm", "-q", "-r", "--cached", "--ignore-unmatch", ".")
+}
+
+// DiscardUnstaged discards unstaged changes for f: removes untracked ('?')
+// files from the working tree, or checks out the index version for tracked
+// files (preserving any staged hunks on the same file).
+func (r *Repo) DiscardUnstaged(f FileChange) error {
+	if f.Path == "" {
+		return errors.New("empty file path")
+	}
+	if f.Status == '?' {
+		abs, err := r.safeWorktreePath(f.Path)
+		if err != nil {
+			return err
+		}
+		return os.RemoveAll(abs)
+	}
+	return r.mutate("checkout "+f.Path, "checkout", "--", f.Path)
+}
+
+// DiscardStaged discards staged changes for f, restoring both index and
+// working tree to HEAD (or removing newly added files).
+func (r *Repo) DiscardStaged(f FileChange) error {
+	if f.Path == "" {
+		return errors.New("empty file path")
+	}
+	if !r.hasHead() {
+		return r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path)
+	}
+	if f.Status == 'R' && f.OldPath != "" && f.OldPath != f.Path {
+		if err := r.mutate("reset "+f.Path, "reset", "-q", "HEAD", "--", f.Path, f.OldPath); err != nil {
+			return err
+		}
+		if r.inHead(f.Path) {
+			if err := r.mutate("checkout "+f.Path, "checkout", "HEAD", "--", f.Path); err != nil {
+				return err
+			}
+		} else if abs, err := r.safeWorktreePath(f.Path); err == nil {
+			_ = os.RemoveAll(abs)
+		}
+		return r.mutate("checkout "+f.OldPath, "checkout", "HEAD", "--", f.OldPath)
+	}
+	if !r.inHead(f.Path) {
+		return r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path)
+	}
+	return r.mutate("checkout HEAD "+f.Path, "checkout", "HEAD", "--", f.Path)
+}
+
+// DiscardAll discards all staged, unstaged, and untracked changes in the
+// working tree.
+func (r *Repo) DiscardAll() error {
+	if r.hasHead() {
+		if err := r.mutate("reset --hard", "reset", "--hard", "HEAD"); err != nil {
+			return err
+		}
+		return r.mutate("clean -fd", "clean", "-fd")
+	}
+	_ = r.mutate("rm -rf", "rm", "-q", "-rf", "--ignore-unmatch", "--", ".")
+	return r.mutate("clean -fd", "clean", "-fd")
 }
 
 // Commit creates a commit from the staged index with message and returns the

@@ -130,3 +130,80 @@ func TestPushWithLogReturnsGitOutput(t *testing.T) {
 	assert.Contains(t, logOut, "refs/heads/main")
 	assert.Equal(t, tip, gitIn(t, bare, "rev-parse", "main"))
 }
+
+func TestDiscardUnstagedAndStagedAndAll(t *testing.T) {
+	tr := testutil.NewRepo(t)
+	tr.Commit("init", map[string]string{
+		"mod.txt": "orig\n",
+		"del.txt": "keep\n",
+		"ren.txt": "r1\nr2\nr3\nr4\n",
+	})
+	r, err := Open(tr.Dir)
+	require.NoError(t, err)
+
+	// 1. Discard untracked file ('?')
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "untracked.txt"), []byte("temp\n"), 0o644))
+	require.NoError(t, r.DiscardUnstaged(FileChange{Status: '?', Path: "untracked.txt"}))
+	_, err = os.Stat(filepath.Join(tr.Dir, "untracked.txt"))
+	assert.True(t, os.IsNotExist(err))
+
+	// 2. Discard unstaged on MM file preserves staged part
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "mod.txt"), []byte("orig\nstaged\n"), 0o644))
+	require.NoError(t, r.StageFile("mod.txt", ""))
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "mod.txt"), []byte("orig\nstaged\nunstaged\n"), 0o644))
+	require.NoError(t, r.DiscardUnstaged(FileChange{Status: 'M', Path: "mod.txt"}))
+	unstaged, staged, err := r.WorkingStatus()
+	require.NoError(t, err)
+	assert.Empty(t, unstaged)
+	require.Len(t, staged, 1)
+	b, err := os.ReadFile(filepath.Join(tr.Dir, "mod.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "orig\nstaged\n", string(b))
+
+	// 3. Discard staged modified file restores to HEAD
+	require.NoError(t, r.DiscardStaged(FileChange{Status: 'M', Path: "mod.txt", Staged: true}))
+	unstaged, staged, err = r.WorkingStatus()
+	require.NoError(t, err)
+	assert.Empty(t, unstaged)
+	assert.Empty(t, staged)
+
+	// 4. Discard staged added ('A') file deletes it completely
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "added.txt"), []byte("new\n"), 0o644))
+	require.NoError(t, r.StageFile("added.txt", ""))
+	require.NoError(t, r.DiscardStaged(FileChange{Status: 'A', Path: "added.txt", Staged: true}))
+	_, err = os.Stat(filepath.Join(tr.Dir, "added.txt"))
+	assert.True(t, os.IsNotExist(err))
+
+	// 5. Discard staged rename ('R') restores old path and deletes new path
+	tr.Git("mv", "ren.txt", "renamed.txt")
+	require.NoError(t, r.DiscardStaged(FileChange{Status: 'R', Path: "renamed.txt", OldPath: "ren.txt", Staged: true}))
+	_, err = os.Stat(filepath.Join(tr.Dir, "renamed.txt"))
+	assert.True(t, os.IsNotExist(err))
+	_, err = os.Stat(filepath.Join(tr.Dir, "ren.txt"))
+	assert.NoError(t, err)
+
+	// 6. DiscardAll cleans both tracked and untracked changes
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "mod.txt"), []byte("dirty\n"), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(tr.Dir, "del.txt")))
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "junk.txt"), []byte("junk\n"), 0o644))
+	require.NoError(t, r.StageFile("mod.txt", ""))
+	require.NoError(t, r.DiscardAll())
+	files, err := r.WorkingFiles()
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestRemoteBranchExistsAndIsMerged(t *testing.T) {
+	c, repo, _, _ := cloned(t)
+	assert.True(t, repo.RemoteBranchExists("origin/main"))
+	assert.False(t, repo.RemoteBranchExists("origin/nope"))
+
+	c.Git("checkout", "-q", "-b", "merged-br")
+	c.Git("checkout", "-q", "main")
+	assert.True(t, repo.IsBranchMergedToHead("merged-br"))
+
+	c.Git("checkout", "-q", "-b", "unmerged-br")
+	c.Commit("ahead", map[string]string{"u.txt": "1\n"})
+	c.Git("checkout", "-q", "main")
+	assert.False(t, repo.IsBranchMergedToHead("unmerged-br"))
+}
