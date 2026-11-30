@@ -207,6 +207,7 @@ func TestCheckoutRemoteBranch(t *testing.T) {
 	clone.Git("fetch", "-q", "origin")
 	clone.Git("checkout", "-q", "-b", "main", "origin/main")
 	m := loaded(t, clone)
+	m = press(t, m, "a")
 	m = selectWhere(t, m, hasLabel("origin/x"))
 	m = press(t, m, "x", "c")
 	require.Equal(t, ModeConfirm, m.mode)

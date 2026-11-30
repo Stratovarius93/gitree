@@ -235,6 +235,7 @@ func (m Model) askDeleteRemote(l Label) (tea.Model, tea.Cmd) {
 			if m.fetching {
 				return m.refuse("delete remote", errFetching), nil
 			}
+			delete(m.keptRemotes, "refs/remotes/"+name)
 			return m, m.actNet("delete remote", "deleting…", func(ctx context.Context, r *git.Repo) (string, error) {
 				return "deleted " + name, r.DeleteRemoteBranch(ctx, remote, branch)
 			})
@@ -266,6 +267,7 @@ func (m Model) askDeleteBoth(l Label, hash string) (tea.Model, tea.Cmd) {
 		if localName == m.branch {
 			return m.refuse("delete", errDeleteCurrent), nil
 		}
+		delete(m.keptRemotes, "refs/remotes/"+remoteName)
 		m.pendingSelect = hash
 		return m, m.actNet("delete", "deleting…", func(ctx context.Context, r *git.Repo) (string, error) {
 			cur, err := r.CurrentBranchRaw()

@@ -42,7 +42,7 @@ func TestStatusBarSegments(t *testing.T) {
 	bar := m.statusBar()
 	plain := ansi.Strip(bar)
 	assert.Equal(t, m.width, lipgloss.Width(bar))
-	for _, want := range []string{iconRepo + " demo", iconBranch + " " + m.branch + " ↑2 ↓1", iconAll + " all", iconFetch + " fetched 10:25", iconVersion + " v1.2.3", plArrowR, plArrowL} {
+	for _, want := range []string{iconRepo + " demo", iconBranch + " " + m.branch + " ↑2 ↓1", iconLocal + " local", iconFetch + " fetched 10:25", iconVersion + " v1.2.3", plArrowR, plArrowL} {
 		assert.Contains(t, plain, want)
 	}
 	assert.True(t, strings.HasSuffix(strings.TrimRight(plain, " "), "v1.2.3"), "the version is on the right: %q", plain)
@@ -53,10 +53,10 @@ func TestStatusBarDefaultVersion(t *testing.T) {
 	assert.Contains(t, ansi.Strip(barModel(t).statusBar()), iconVersion+" dev")
 }
 
-func TestStatusBarLocalScope(t *testing.T) {
+func TestStatusBarAllScope(t *testing.T) {
 	m := barModel(t)
-	m.scope = git.ScopeDefault
-	assert.Contains(t, ansi.Strip(m.statusBar()), iconLocal+" local")
+	m.scope = git.ScopeAll
+	assert.Contains(t, ansi.Strip(m.statusBar()), iconAll+" all")
 }
 
 func TestStatusBarMessageKinds(t *testing.T) {

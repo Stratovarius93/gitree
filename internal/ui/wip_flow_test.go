@@ -251,7 +251,7 @@ func TestMenuDeleteThreeCasesAndRemoteStaysVisible(t *testing.T) {
 	c.Git("checkout", "-q", "main")
 
 	m := loaded(t, c)
-	require.Equal(t, git.ScopeAll, m.scope, "opens showing all branches by default")
+	require.Equal(t, git.ScopeDefault, m.scope, "opens in clean local-branches view by default")
 
 	// Case 1: Local-only row ('develop' behind 'origin/develop') -> 'd' goes straight to local confirm!
 	m = selectWhere(t, m, hasLabel("develop"))
@@ -264,8 +264,9 @@ func TestMenuDeleteThreeCasesAndRemoteStaysVisible(t *testing.T) {
 	// Confirm deleting local 'develop' (unmerged into main -> confirm twice)
 	m = press(t, m, "y", "y")
 	assert.Empty(t, c.Git("branch", "--list", "develop"))
+	assert.Equal(t, git.ScopeDefault, m.scope, "stays in clean local-branches view")
 
-	// Crucial check: 'origin/develop' STILL remains visible on the graph after deleting local 'develop'!
+	// Crucial check: 'origin/develop' STILL remains visible in local-branches view after deleting local 'develop'!
 	m = selectWhere(t, m, hasLabel("origin/develop"))
 	assert.Contains(t, viewText(m), "origin/develop")
 

@@ -261,7 +261,7 @@ func TestRemoteOnlyLabelDeleteKey(t *testing.T) {
 	seed.Commit("feat", map[string]string{"f": "1"})
 	seed.Git("push", "-q", "origin", "f")
 	c := testutil.Clone(t, bare)
-	m := loaded(t, c) // opens in all branches by default: origin/f is visible
+	m := press(t, loaded(t, c), "a") // all branches: origin/f is not on main's history
 	m = selectWhere(t, m, hasLabel("origin/f"))
 
 	m = press(t, m, "x")

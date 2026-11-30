@@ -89,7 +89,13 @@ func TestRenderLabelsOverflow(t *testing.T) {
 func TestRenderLabelsTruncates(t *testing.T) {
 	out := RenderLabels([]Label{{Name: strings.Repeat("x", 40), Local: true}}, colors.Blue, 24)
 	assert.Equal(t, 24, lipgloss.Width(out))
-	assert.True(t, strings.HasSuffix(plain(out), "…"), plain(out))
+	assert.Contains(t, plain(out), "…")
+	assert.True(t, strings.HasSuffix(plain(out), iconLocal), plain(out))
+
+	remOut := RenderLabels([]Label{{Name: "origin/" + strings.Repeat("r", 40), Kind: LabelRemote, Remote: true}}, colors.Blue, 28)
+	assert.Equal(t, 28, lipgloss.Width(remOut))
+	assert.Contains(t, plain(remOut), "…")
+	assert.True(t, strings.HasSuffix(plain(remOut), iconRemote), plain(remOut))
 }
 
 func TestRenderLabelsAheadBehind(t *testing.T) {

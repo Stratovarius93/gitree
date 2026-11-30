@@ -140,6 +140,10 @@ type Model struct {
 	// stashSeen holds the gitree stash entries (by commit) already announced
 	// or reported this session.
 	stashSeen map[string]bool
+	// keptRemotes holds full remote refnames ("refs/remotes/origin/develop")
+	// whose local branch was deleted this session so they remain visible in
+	// ScopeDefault without enabling ScopeAll.
+	keptRemotes map[string]bool
 
 	// pendingSelect is selected once the reload after an action brings it in.
 	pendingSelect string
@@ -179,7 +183,7 @@ func New(repo *git.Repo, sys System) Model {
 		now:      time.Now,
 		repoName: filepath.Base(repo.Root()),
 		mode:     ModeList,
-		scope:    git.ScopeAll,
+		scope:    git.ScopeDefault,
 		width:    80,
 		height:   24,
 		gen:      1,
@@ -189,6 +193,7 @@ func New(repo *git.Repo, sys System) Model {
 
 		execProcess: tea.ExecProcess,
 		stashSeen:   map[string]bool{},
+		keptRemotes: map[string]bool{},
 		stats:       map[string]git.Stat{},
 
 		statsInFlight: map[string]bool{},
@@ -209,8 +214,20 @@ func (m Model) loadLog(skip int, appendPage bool) tea.Cmd {
 	return m.loadLogN(skip, PageSize, appendPage)
 }
 
+func (m Model) extraRemoteRefs() []string {
+	if len(m.keptRemotes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m.keptRemotes))
+	for k := range m.keptRemotes {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (m Model) loadLogN(skip, limit int, appendPage bool) tea.Cmd {
-	repo, scope, gen := m.repo, m.scope, m.gen
+	repo, scope, gen, extra := m.repo, m.scope, m.gen, m.extraRemoteRefs()
 	return func() tea.Msg {
 		// Taken before the log is read: a change racing the load is seen
 		// by the next poll (at worst one extra reload), never missed.
@@ -218,7 +235,7 @@ func (m Model) loadLogN(skip, limit int, appendPage bool) tea.Cmd {
 		if !appendPage {
 			fp, _ = repo.Fingerprint()
 		}
-		commits, err := repo.Log(scope, skip, limit)
+		commits, err := repo.LogWithExtra(scope, skip, limit, extra)
 		return logLoadedMsg{gen: gen, scope: scope, limit: limit, skip: skip, commits: commits, append: appendPage, err: err, fp: fp}
 	}
 }

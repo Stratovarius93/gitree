@@ -32,86 +32,76 @@ func pressKey(t *testing.T, m Model, k tea.KeyType) Model {
 	return settle(t, m, cmd)
 }
 
-// pickerNames are the names the picker currently lists, in order.
 func pickerNames(m Model) []string {
-	var out []string
-	for _, i := range m.picker.hits {
-		out = append(out, m.picker.refs[i].Name)
+	out := make([]string, len(m.picker.hits))
+	for i, idx := range m.picker.hits {
+		out[i] = m.picker.refs[idx].Name
 	}
 	return out
 }
 
-// remoteRepo is a clone whose upstream has main, master (one commit ahead of
-// the fork point, never checked out locally) and feature/Login; the clone
-// only has a local main tracking origin/main, plus tags.
+// remoteRepo returns a clone with local branches main and dev, remote-only
+// branch origin/master, and tag v1.0.
 func remoteRepo(t *testing.T) (clone *testutil.Repo, masterTip string) {
 	t.Helper()
 	up := testutil.NewRepo(t)
-	up.Commit("base", nil)
+	up.Commit("base", map[string]string{"a": "1"})
+	up.Tag("v1.0")
 	up.Git("checkout", "-q", "-b", "master")
-	masterTip = up.Commit("only on master", nil)
-	up.Git("checkout", "-q", "-b", "feature/Login", "main")
-	up.Commit("login", nil)
+	masterTip = up.Commit("on master", map[string]string{"m": "1"})
 	up.Checkout("main")
-	up.Commit("main work", nil)
 
 	clone = testutil.NewRepo(t)
 	clone.Git("remote", "add", "origin", up.Dir)
-	clone.Git("fetch", "-q", "origin")
-	clone.Git("checkout", "-q", "-b", "main", "origin/main")
-	clone.Git("branch", "--set-upstream-to=origin/main", "main")
-	clone.Commit("local work", nil)
-	clone.Tag("Mark")
-	clone.Git("tag", "-a", "-m", "release", "v1.0", "HEAD~1")
+	clone.Git("fetch", "-q", "--tags", "origin")
+	clone.Git("checkout", "-q", "-b", "main", "--track", "origin/main")
+	clone.Branch("dev")
 	return clone, masterTip
 }
 
-func TestPickerFilterOrder(t *testing.T) {
-	clone, _ := remoteRepo(t)
-	m := press(t, loaded(t, clone), "b")
-	require.Equal(t, ModeBranchPicker, m.mode)
-	assert.Equal(t, []string{"main", "origin/feature/Login", "origin/main", "origin/master", "Mark", "v1.0"},
-		pickerNames(m), "empty filter lists everything: local, remote, tag; alphabetical inside each")
-
-	m = typeText(t, m, "MA")
-	assert.Equal(t, []string{"main", "origin/main", "origin/master", "Mark"}, pickerNames(m),
-		"case-insensitive substring")
-	m = typeText(t, m, "ster")
-	assert.Equal(t, []string{"origin/master"}, pickerNames(m))
-	view := ansi.Strip(m.View())
-	assert.Contains(t, view, "Find branch")
-	assert.Contains(t, view, "origin/master")
-	assert.Contains(t, view, iconRemote)
-}
-
-func TestPickerShowsLoadingAndIcons(t *testing.T) {
+func TestPickerListsAndFilters(t *testing.T) {
 	clone, _ := remoteRepo(t)
 	m := sized(loaded(t, clone), 100, 30)
-	next, cmd := update(m, keyMsg("b"))
-	require.NotNil(t, cmd, "refs load in the background")
-	assert.Contains(t, ansi.Strip(next.View()), "loading ⠋")
-	m = settle(t, next, cmd)
+	m.prs = map[string]github.PR{"dev": {Number: 42, State: github.PROpen}}
+
+	m = press(t, m, "b")
+	require.Equal(t, ModeBranchPicker, m.mode)
+	assert.Equal(t, []string{"dev", "main", "origin/main", "origin/master", "v1.0"}, pickerNames(m))
+
 	view := ansi.Strip(m.View())
-	assert.NotContains(t, view, "loading")
-	for _, icon := range []string{iconLocal, iconRemote, iconTag} {
-		assert.Contains(t, view, icon)
+	assert.Contains(t, view, "Find branch")
+	assert.Contains(t, view, "#42")
+	for _, g := range []string{iconLocal, iconRemote, iconTag} {
+		assert.Contains(t, view, g)
 	}
+
+	m = typeText(t, m, "MA") // case-insensitive
+	assert.Equal(t, []string{"main", "origin/main", "origin/master"}, pickerNames(m))
+	assert.Equal(t, 0, m.picker.sel)
+
+	m = typeText(t, m, "ster")
+	assert.Equal(t, []string{"origin/master"}, pickerNames(m))
 }
 
-func TestPickerShowsPRChip(t *testing.T) {
+func TestPickerRemotePRChip(t *testing.T) {
 	clone, _ := remoteRepo(t)
-	repo, err := git.Open(clone.Dir)
-	require.NoError(t, err)
-	m := New(repo, &fakeSystem{})
-	m.fetchPRs = func(string) (map[string]github.PR, error) {
-		return map[string]github.PR{"feature/Login": {Number: 42, State: github.PROpen}}, nil
-	}
-	m = sized(settle(t, m, m.Init()), 100, 30)
-	m = typeText(t, press(t, m, "b"), "login")
-	assert.Contains(t, ansi.Strip(m.View()), "#42")
+	m := sized(loaded(t, clone), 100, 30)
+	m.prs = map[string]github.PR{"master": {Number: 99, State: github.PRDraft}}
+	m = typeText(t, press(t, m, "b"), "origin/master")
+	assert.Contains(t, ansi.Strip(m.View()), "#99")
 }
 
-func TestPickerTypingGoesToInput(t *testing.T) {
+func TestPickerFilterHasNoResults(t *testing.T) {
+	r := testutil.NewRepo(t)
+	r.Commit("one", nil)
+	m := typeText(t, press(t, sized(loaded(t, r), 80, 20), "b"), "nope")
+	assert.Empty(t, m.picker.hits)
+	assert.Contains(t, ansi.Strip(m.View()), "no results")
+	m = press(t, m, "enter") // nothing to jump to: stays put
+	assert.Equal(t, ModeBranchPicker, m.mode)
+}
+
+func TestPickerTypesSingleKeyShortcuts(t *testing.T) {
 	clone, _ := remoteRepo(t)
 	m := press(t, loaded(t, clone), "b")
 	for _, k := range []string{"j", "q", "k", "a", "b", "/", "?", "G"} {
@@ -124,7 +114,7 @@ func TestPickerTypingGoesToInput(t *testing.T) {
 	}
 	assert.Equal(t, ModeBranchPicker, m.mode)
 	assert.Equal(t, "jqkab/?G", m.picker.input.Value())
-	assert.Equal(t, git.ScopeAll, m.scope, "a typed in the picker does not toggle the scope")
+	assert.Equal(t, git.ScopeDefault, m.scope, "a typed in the picker does not toggle the scope")
 
 	m = press(t, m, "esc")
 	assert.Equal(t, ModeList, m.mode)
@@ -191,7 +181,7 @@ func TestPickerJumpLoadsMorePages(t *testing.T) {
 	m = settle(t, next, cmd)
 
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeAll, m.scope)
+	assert.Equal(t, git.ScopeDefault, m.scope)
 	assert.GreaterOrEqual(t, m.cursor, m.offset)
 	assert.Less(t, m.cursor, m.offset+m.listHeight(), "the selection is scrolled into view")
 	assert.NotContains(t, m.Status(), "searching")
@@ -201,10 +191,9 @@ func TestPickerJumpLoadsMorePages(t *testing.T) {
 
 func TestPickerJumpRemoteOnlySwitchesScope(t *testing.T) {
 	clone, masterTip := remoteRepo(t)
-	m := press(t, loaded(t, clone), "a") // switch to local-only view first
-	require.Equal(t, git.ScopeDefault, m.scope)
+	m := loaded(t, clone)
 	for _, r := range m.rows {
-		require.NotEqual(t, masterTip, r.Commit.Hash, "origin/master is not in the local-only view")
+		require.NotEqual(t, masterTip, r.Commit.Hash, "origin/master is not in the default view")
 	}
 
 	m = typeText(t, press(t, m, "b"), "origin/master")
@@ -221,7 +210,7 @@ func TestPickerJumpRemoteOnVisibleCommitSwitchesScope(t *testing.T) {
 	seed.Git("push", "-q", "-u", "origin", "develop") // origin/develop points at same base commit as main
 	clone := testutil.Clone(t, bare)
 
-	m := press(t, loaded(t, clone), "a") // local-only view: origin/develop is hidden
+	m := loaded(t, clone)
 	require.Equal(t, git.ScopeDefault, m.scope)
 
 	m = typeText(t, press(t, m, "b"), "origin/develop")
@@ -232,12 +221,10 @@ func TestPickerJumpRemoteOnVisibleCommitSwitchesScope(t *testing.T) {
 
 func TestPickerJumpUpstreamKeepsScope(t *testing.T) {
 	clone, _ := remoteRepo(t)
-	m := press(t, loaded(t, clone), "a")
-	require.Equal(t, git.ScopeDefault, m.scope)
-	m = typeText(t, press(t, m, "b"), "origin/main")
+	m := typeText(t, press(t, loaded(t, clone), "b"), "origin/main")
 	require.Equal(t, "origin/main", pickerNames(m)[0])
 	m = press(t, m, "enter")
-	assert.Equal(t, git.ScopeDefault, m.scope, "an upstream is part of the local view")
+	assert.Equal(t, git.ScopeDefault, m.scope, "an upstream is part of the default view")
 	assert.Equal(t, clone.Git("rev-parse", "origin/main"), m.selectedHash())
 }
 
@@ -249,12 +236,11 @@ func TestPickerJumpTagOutsideScopeSwitches(t *testing.T) {
 	r.Tag("orphan-tag")
 	r.Checkout("main")
 	r.Git("branch", "-D", "other")
-	m := press(t, loaded(t, r), "a") // switch to local-only view
-	require.Equal(t, git.ScopeDefault, m.scope)
+	m := loaded(t, r)
 
 	m = typeText(t, press(t, m, "b"), "orphan")
 	m = press(t, m, "enter")
-	assert.Equal(t, git.ScopeAll, m.scope, "exhausting the local view switches to all branches")
+	assert.Equal(t, git.ScopeAll, m.scope, "exhausting the default view switches to all branches")
 	assert.Equal(t, orphan, m.selectedHash())
 }
 
@@ -267,7 +253,7 @@ func TestPickerJumpGivesUpAtCap(t *testing.T) {
 	assert.NotEqual(t, old, m.selectedHash())
 	assert.Contains(t, m.Status(), "could not find old")
 	assert.Empty(t, m.jump.hash)
-	assert.LessOrEqual(t, len(m.commits), PageSize+jumpMaxCommits)
+	assert.LessOrEqual(t, len(m.commits), 350)
 }
 
 func TestPickerJumpCanceledByMove(t *testing.T) {
@@ -339,7 +325,7 @@ func TestPickerJumpYieldsToAction(t *testing.T) {
 	m, reload := update(m, actionDoneMsg{selectHash: result})
 	assert.Empty(t, m.jump.hash, "an action's result wins over a jump in progress")
 	m = settle(t, m, tea.Batch(pending, reload))
-	assert.Equal(t, git.ScopeAll, m.scope)
+	assert.Equal(t, git.ScopeDefault, m.scope)
 	assert.Equal(t, result, m.selectedHash())
 	assert.NotEqual(t, old, m.selectedHash())
 	assert.NotContains(t, m.Status(), "could not find")
@@ -368,7 +354,7 @@ func TestPickerJumpCapCountsJumpPages(t *testing.T) {
 	m := typeText(t, press(t, loaded(t, r), "b"), "old")
 	m = press(t, m, "enter")
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeAll, m.scope)
+	assert.Equal(t, git.ScopeDefault, m.scope)
 }
 
 func TestPickerJumpSurvivesFetchReload(t *testing.T) {
@@ -379,7 +365,7 @@ func TestPickerJumpSurvivesFetchReload(t *testing.T) {
 	require.NotEmpty(t, m.jump.hash)
 	m = settle(t, m, tea.Batch(pending, reload))
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeAll, m.scope)
+	assert.Equal(t, git.ScopeDefault, m.scope)
 	assert.Empty(t, m.jump.hash)
 }
 

@@ -525,6 +525,21 @@ func leaveVerb(n int) string {
 	return " leave"
 }
 
+// rememberRemoteOf keeps a deleted local branch's remote counterpart visible
+// in ScopeDefault ("local branches") so it does not vanish after local delete.
+func (m *Model) rememberRemoteOf(name string) {
+	if m.keptRemotes == nil {
+		m.keptRemotes = map[string]bool{}
+	}
+	if t, ok := m.track[name]; ok && !t.Gone && t.Upstream != "" && t.Remote != "" && t.Remote != "." {
+		m.keptRemotes["refs/remotes/"+t.Upstream] = true
+		return
+	}
+	if m.repo != nil && m.repo.RemoteBranchExists("origin/"+name) {
+		m.keptRemotes["refs/remotes/origin/"+name] = true
+	}
+}
+
 // askDeleteLocal confirms deleting local branch name, or refuses with
 // errDeleteCurrent when name is currently checked out.
 func (m Model) askDeleteLocal(name, hash string) (tea.Model, tea.Cmd) {
@@ -535,6 +550,7 @@ func (m Model) askDeleteLocal(name, hash string) (tea.Model, tea.Cmd) {
 		if name == m.branch {
 			return m.refuse("delete", errDeleteCurrent), nil
 		}
+		m.rememberRemoteOf(name)
 		return m, m.actRef("delete", name, "deleted "+name, hash, func(r *git.Repo) error { return r.DeleteBranch(name, false) })
 	})
 }

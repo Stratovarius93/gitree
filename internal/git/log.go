@@ -122,7 +122,7 @@ func (r *Repo) remotes() ([]string, error) {
 // log) and the --decorate-refs options that limit the labels to that scope:
 // the default scope labels local branches, their existing upstreams, tags
 // and HEAD; a stale remote branch on a visible commit stays unlabelled.
-func (r *Repo) logRefs(scope Scope) (args, decorate []string, err error) {
+func (r *Repo) logRefs(scope Scope, extraRefs []string) (args, decorate []string, err error) {
 	decorate = []string{"--decorate-refs=refs/heads/", "--decorate-refs=refs/tags/", "--decorate-refs=HEAD"}
 	if scope == ScopeAll {
 		decorate = append(decorate, "--decorate-refs=refs/remotes/")
@@ -154,8 +154,10 @@ func (r *Repo) logRefs(scope Scope) (args, decorate []string, err error) {
 				}
 			}
 		}
-		for _, up := range upstreams { // skip upstreams that no longer exist
-			if existing[up] {
+		seen := map[string]bool{}
+		for _, up := range append(upstreams, extraRefs...) { // skip refs that no longer exist
+			if existing[up] && !seen[up] {
+				seen[up] = true
 				args = append(args, up)
 				decorate = append(decorate, "--decorate-refs="+up)
 			}
@@ -172,7 +174,13 @@ func (r *Repo) logRefs(scope Scope) (args, decorate []string, err error) {
 
 // Log returns commits for scope in topological order, newest first.
 func (r *Repo) Log(scope Scope, skip, limit int) ([]Commit, error) {
-	refs, decorate, err := r.logRefs(scope)
+	return r.LogWithExtra(scope, skip, limit, nil)
+}
+
+// LogWithExtra is Log with additional full refnames (e.g. "refs/remotes/origin/develop")
+// kept visible in ScopeDefault.
+func (r *Repo) LogWithExtra(scope Scope, skip, limit int, extraRefs []string) ([]Commit, error) {
+	refs, decorate, err := r.logRefs(scope, extraRefs)
 	if err != nil || refs == nil {
 		return nil, err
 	}

@@ -59,9 +59,6 @@ func BuildLabels(refs []git.Ref, track map[string]git.Track, prs map[string]gith
 					l.Remote = true
 					mergedRemote[t.Upstream] = true
 				}
-			} else if present["origin/"+r.Name] {
-				l.Remote = true
-				mergedRemote["origin/"+r.Name] = true
 			}
 			l.PR = findPR(prs, r.Name, track[r.Name].UpstreamBranch)
 			labels = append(labels, l)
@@ -119,30 +116,51 @@ func PRIcon(s github.PRState) (glyph string, hex string) {
 	return "\uf407", colors.Green
 }
 
-// pillText is the plain text inside the lane-colored pill: padded name,
-// ahead/behind and location icons. The PR lives in its own chip.
-func pillText(l Label) string {
-	text := l.Name
+func pillParts(l Label) (body, icons string) {
+	body = l.Name
 	if l.IsHead {
-		text = headMark + " " + text
+		body = headMark + " " + body
 	}
 	if l.Ahead > 0 {
-		text += " ↑" + strconv.Itoa(l.Ahead)
+		body += " ↑" + strconv.Itoa(l.Ahead)
 	}
 	if l.Behind > 0 {
-		text += " ↓" + strconv.Itoa(l.Behind)
+		body += " ↓" + strconv.Itoa(l.Behind)
 	}
 	switch {
 	case l.Kind == LabelTag:
-		text += " " + iconTag
+		icons = " " + iconTag
 	case l.Local && l.Remote:
-		text += " " + iconLocal + " " + iconRemote
+		icons = " " + iconLocal + " " + iconRemote
 	case l.Local:
-		text += " " + iconLocal
+		icons = " " + iconLocal
 	case l.Remote:
-		text += " " + iconRemote
+		icons = " " + iconRemote
 	}
-	return " " + text + " "
+	return body, icons
+}
+
+// pillText is the plain text inside the lane-colored pill: padded name,
+// ahead/behind and location icons. The PR lives in its own chip.
+func pillText(l Label) string {
+	body, icons := pillParts(l)
+	return " " + body + icons + " "
+}
+
+// fitPill truncates a long branch/tag name while keeping its trailing
+// computer/cloud/tag icons visible whenever avail has room for them.
+func fitPill(l Label, avail int) string {
+	pill := pillText(l)
+	if lipgloss.Width(pill) <= avail {
+		return pill
+	}
+	body, icons := pillParts(l)
+	iw := lipgloss.Width(icons)
+	// Need at least 1 char + "…" + icons + 2 padding spaces = iw + 4
+	if icons != "" && avail >= iw+4 {
+		return " " + ansi.Truncate(body, avail-2-iw, "…") + icons + " "
+	}
+	return ansi.Truncate(pill, avail, "…")
 }
 
 func prChipText(pr *github.PR) (text, hex string) {
@@ -188,10 +206,7 @@ func renderLabelContent(labels []Label, laneHex string, width int) (string, int)
 	} else {
 		suffix = ""
 	}
-	pill := pillText(l)
-	if lipgloss.Width(pill) > avail {
-		pill = ansi.Truncate(pill, avail, "…")
-	}
+	pill := fitPill(l, avail)
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Background(lipgloss.Color(bg)).Foreground(lipgloss.Color(fg)).Bold(l.IsHead).Render(pill))
 	avail -= lipgloss.Width(pill)
