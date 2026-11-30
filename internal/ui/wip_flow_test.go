@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Stratovarius93/gitree/internal/git"
 	"github.com/Stratovarius93/gitree/internal/testutil"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/stretchr/testify/assert"
@@ -227,48 +228,73 @@ func TestWIPDiscardSelectedAndDiscardAll(t *testing.T) {
 	assert.Empty(t, r.Git("status", "--porcelain"))
 }
 
-func TestMenuDeleteSubmenuLocalRemoteBothAndCurrentRefusal(t *testing.T) {
+func TestMenuDeleteThreeCasesAndRemoteStaysVisible(t *testing.T) {
 	bare, seed := testutil.NewOrigin(t)
-	seed.Git("checkout", "-q", "-b", "feat")
-	seed.Commit("feat-base", map[string]string{"f.txt": "1\n"})
-	seed.Git("push", "-q", "-u", "origin", "feat")
+	// Create 'develop' on origin, clone it, then advance origin/develop ahead of local develop!
+	seed.Git("checkout", "-q", "-b", "develop")
+	seed.Commit("develop-old", map[string]string{"d.txt": "old\n"})
+	seed.Git("push", "-q", "-u", "origin", "develop")
 
 	c := testutil.Clone(t, bare)
-	c.Git("checkout", "-q", "feat")
-	// Advance local 'feat' ahead of 'origin/feat' by 1 commit (↑1)
-	c.Commit("ahead-commit", map[string]string{"f.txt": "2\n"})
+	c.Git("checkout", "-q", "develop")
+	c.Git("checkout", "-q", "main")
+
+	// Advance origin/develop on remote and fetch so origin/develop sits ABOVE local develop
+	seed.Commit("develop-new", map[string]string{"d.txt": "new\n"})
+	seed.Git("push", "-q", "origin", "develop")
+	c.Git("fetch", "-q", "origin")
+
+	// Also create a synced branch 'synced' where local and remote sit on the SAME commit
+	c.Git("checkout", "-q", "-b", "synced")
+	c.Commit("synced-tip", map[string]string{"s.txt": "1\n"})
+	c.Git("push", "-q", "-u", "origin", "synced")
 	c.Git("checkout", "-q", "main")
 
 	m := loaded(t, c)
-	// 1. Attempting to delete checked-out 'main' local branch shows GitKraken-style refusal
+	require.Equal(t, git.ScopeAll, m.scope, "opens showing all branches by default")
+
+	// Case 1: Local-only row ('develop' behind 'origin/develop') -> 'd' goes straight to local confirm!
+	m = selectWhere(t, m, hasLabel("develop"))
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, "Delete", itemLabel(m.menu.items, "d"), "local-only row shows direct Delete, not submenu")
+	m = press(t, m, "d")
+	require.Equal(t, ModeConfirm, m.mode, "directly confirms deleting local branch")
+	assert.Equal(t, "Delete branch develop?", m.confirm.text)
+	// Confirm deleting local 'develop' (unmerged into main -> confirm twice)
+	m = press(t, m, "y", "y")
+	assert.Empty(t, c.Git("branch", "--list", "develop"))
+
+	// Crucial check: 'origin/develop' STILL remains visible on the graph after deleting local 'develop'!
+	m = selectWhere(t, m, hasLabel("origin/develop"))
+	assert.Contains(t, viewText(m), "origin/develop")
+
+	// Case 2: Remote-only row ('origin/develop') -> 'd' goes straight to remote confirm!
+	m = press(t, m, "x")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, "Delete remote origin/develop", itemLabel(m.menu.items, "d"))
+	m = press(t, m, "esc")
+
+	// Case 3: Combined local+remote row ('synced' + 'origin/synced' on same commit) -> 'd' shows all 3 options!
+	m = selectWhere(t, m, hasLabel("synced"))
+	m = press(t, m, "x", "d")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, "Delete synced", m.menu.title)
+	assert.Equal(t, []string{"d", "D", "b"}, itemKeys(m.menu.items))
+
+	// Choose 'b' (Delete both) -> confirms, warns Not merged, deletes both!
+	m = press(t, m, "b", "y", "y")
+	assert.Equal(t, "deleted synced and origin/synced", m.status)
+	assert.Empty(t, c.Git("branch", "--list", "synced"))
+	assert.Empty(t, c.Git("ls-remote", "--heads", bare, "synced"))
+
+	// Checked-out 'main' (combined with origin/main) -> 'd' shows 3 options; choosing 'd' shows GitKraken refusal
 	m = selectWhere(t, m, hasLabel("main"))
 	m = press(t, m, "x", "d")
-	require.Equal(t, ModeMenu, m.mode, "opens Delete main submenu because origin/main exists")
-	assert.Equal(t, []string{"d", "D"}, itemKeys(m.menu.items), "no 'b' (delete both) on checked-out branch")
+	require.Equal(t, ModeMenu, m.mode)
+	assert.Equal(t, []string{"d", "D", "b"}, itemKeys(m.menu.items))
 	m = press(t, m, "d")
 	require.Equal(t, ModeNotice, m.mode)
 	assert.Contains(t, viewText(m), "Can't delete branch")
 	assert.Contains(t, viewText(m), "main is currently checked out")
-	m = press(t, m, "esc")
-
-	// 2. Select 'feat' (which is ahead ↑1 of 'origin/feat'): remoteSide STILL detects 'origin/feat'!
-	m = selectWhere(t, m, hasLabel("feat"))
-	m = press(t, m, "x", "d")
-	require.Equal(t, ModeMenu, m.mode)
-	assert.Equal(t, "Delete feat", m.menu.title)
-	assert.Equal(t, []string{"d", "D", "b"}, itemKeys(m.menu.items))
-
-	// Choose 'b' (Delete both local & remote) -> asks initial confirm, then Not merged confirm, then deletes both!
-	m = press(t, m, "b")
-	require.Equal(t, ModeConfirm, m.mode)
-	assert.Contains(t, m.confirm.text, "Delete local branch feat and origin/feat on the remote?")
-	m = press(t, m, "y")
-	require.Equal(t, ModeConfirm, m.mode, "unmerged local branch asks a second time before deleting both")
-	assert.Equal(t, "Not merged", m.confirm.title)
-	m = press(t, m, "y")
-
-	assert.Equal(t, ModeList, m.mode)
-	assert.Equal(t, "deleted feat and origin/feat", m.status)
-	assert.Empty(t, c.Git("branch", "--list", "feat"))
-	assert.Empty(t, c.Git("ls-remote", "--heads", bare, "feat"))
 }

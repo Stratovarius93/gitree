@@ -59,6 +59,9 @@ func BuildLabels(refs []git.Ref, track map[string]git.Track, prs map[string]gith
 					l.Remote = true
 					mergedRemote[t.Upstream] = true
 				}
+			} else if present["origin/"+r.Name] {
+				l.Remote = true
+				mergedRemote["origin/"+r.Name] = true
 			}
 			l.PR = findPR(prs, r.Name, track[r.Name].UpstreamBranch)
 			labels = append(labels, l)

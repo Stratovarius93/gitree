@@ -179,7 +179,7 @@ func New(repo *git.Repo, sys System) Model {
 		now:      time.Now,
 		repoName: filepath.Base(repo.Root()),
 		mode:     ModeList,
-		scope:    git.ScopeDefault,
+		scope:    git.ScopeAll,
 		width:    80,
 		height:   24,
 		gen:      1,

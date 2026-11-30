@@ -66,7 +66,7 @@ Or download a prebuilt binary for Linux or macOS (amd64 and arm64) from the
 for example on Linux (x86-64):
 
 ```sh
-VERSION=0.9.0  # the latest release, without the "v"
+VERSION=0.9.1  # the latest release, without the "v"
 curl -sL "https://github.com/Stratovarius93/gitree/releases/download/v${VERSION}/gitree_${VERSION}_linux_amd64.tar.gz" | tar -xz gitree
 sudo mv gitree /usr/local/bin/
 ```
@@ -161,9 +161,7 @@ Branch menu:
 | `s` | Reset the current branch to here: soft, mixed or hard (warns when commits are already pushed; with uncommitted changes (or untracked files it would overwrite), hard lists them and asks twice; refused if HEAD (or, for hard, those files) changed since confirming) | the commit is an ancestor of the checked-out branch's tip |
 | `R` | Push and open PR (GitHub's compare page) | checked-out branch, origin is GitHub, no PR yet |
 | `r` | Rename | local branch |
-| `d` | Delete (`d` local, `D` remote, or `b` both when a remote counterpart exists; asks again before `-D` if not merged) | local branch |
-| `D` | Delete the branch's same-named remote branch (`git push --delete`) | local branch with a remote counterpart |
-| `d` | Delete remote branch | remote-only branch |
+| `d` | Delete: deletes local directly on a local-only row, deletes remote directly on a remote-only row, or opens the 3-option submenu (`d` local, `D` remote, `b` both) when both sit on the same commit | local or remote branch |
 | `y` / `h` | Copy branch name / hash | always |
 | `l` | Copy link to commit | origin is GitHub, GitLab or Bitbucket |
 | `u` / `o` | Copy PR URL / open PR in the browser | the branch has a PR |

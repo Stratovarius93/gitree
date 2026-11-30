@@ -383,16 +383,11 @@ func TestDeleteRemoteBranchFlow(t *testing.T) {
 
 	m = press(t, m, "x")
 	require.Equal(t, ModeMenu, m.mode)
-	assert.Equal(t, []string{"r", "d", "D"}, func() []string {
-		ks := itemKeys(m.menu.items)
-		var out []string
-		for _, k := range ks {
-			if k == "r" || k == "d" || k == "D" {
-				out = append(out, k)
-			}
-		}
-		return out
-	}())
+	assert.Equal(t, "Delete…", itemLabel(m.menu.items, "d"))
+	m = press(t, m, "d")
+	require.Equal(t, ModeMenu, m.mode, "combined local+remote label opens 3-option Delete submenu")
+	assert.Equal(t, []string{"d", "D", "b"}, itemKeys(m.menu.items))
+
 	m = press(t, m, "D")
 	require.Equal(t, ModeConfirm, m.mode)
 	assert.Equal(t, "Delete remote branch", m.confirm.title)
@@ -401,12 +396,12 @@ func TestDeleteRemoteBranchFlow(t *testing.T) {
 	assert.NotEmpty(t, c.Git("ls-remote", "--heads", bare, "f"), "n leaves it")
 
 	m.fetching = true
-	m = press(t, m, "x", "D")
+	m = press(t, m, "x", "d", "D")
 	require.Equal(t, ModeNotice, m.mode, "refused while fetching")
 	m.fetching = false
 	m = press(t, m, "esc")
 
-	m = press(t, m, "x", "D", "y")
+	m = press(t, m, "x", "d", "D", "y")
 	assert.Empty(t, c.Git("ls-remote", "--heads", bare, "f"))
 	assert.Equal(t, "deleted origin/f", m.status)
 	assert.Equal(t, "main", c.Git("branch", "--show-current"))

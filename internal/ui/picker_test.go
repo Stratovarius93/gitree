@@ -124,7 +124,7 @@ func TestPickerTypingGoesToInput(t *testing.T) {
 	}
 	assert.Equal(t, ModeBranchPicker, m.mode)
 	assert.Equal(t, "jqkab/?G", m.picker.input.Value())
-	assert.Equal(t, git.ScopeDefault, m.scope, "a typed in the picker does not toggle the scope")
+	assert.Equal(t, git.ScopeAll, m.scope, "a typed in the picker does not toggle the scope")
 
 	m = press(t, m, "esc")
 	assert.Equal(t, ModeList, m.mode)
@@ -191,7 +191,7 @@ func TestPickerJumpLoadsMorePages(t *testing.T) {
 	m = settle(t, next, cmd)
 
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeDefault, m.scope)
+	assert.Equal(t, git.ScopeAll, m.scope)
 	assert.GreaterOrEqual(t, m.cursor, m.offset)
 	assert.Less(t, m.cursor, m.offset+m.listHeight(), "the selection is scrolled into view")
 	assert.NotContains(t, m.Status(), "searching")
@@ -201,9 +201,10 @@ func TestPickerJumpLoadsMorePages(t *testing.T) {
 
 func TestPickerJumpRemoteOnlySwitchesScope(t *testing.T) {
 	clone, masterTip := remoteRepo(t)
-	m := loaded(t, clone)
+	m := press(t, loaded(t, clone), "a") // switch to local-only view first
+	require.Equal(t, git.ScopeDefault, m.scope)
 	for _, r := range m.rows {
-		require.NotEqual(t, masterTip, r.Commit.Hash, "origin/master is not in the default view")
+		require.NotEqual(t, masterTip, r.Commit.Hash, "origin/master is not in the local-only view")
 	}
 
 	m = typeText(t, press(t, m, "b"), "origin/master")
@@ -214,12 +215,29 @@ func TestPickerJumpRemoteOnlySwitchesScope(t *testing.T) {
 	assert.Empty(t, m.jump.hash)
 }
 
+func TestPickerJumpRemoteOnVisibleCommitSwitchesScope(t *testing.T) {
+	bare, seed := testutil.NewOrigin(t)
+	seed.Git("checkout", "-q", "-b", "develop")
+	seed.Git("push", "-q", "-u", "origin", "develop") // origin/develop points at same base commit as main
+	clone := testutil.Clone(t, bare)
+
+	m := press(t, loaded(t, clone), "a") // local-only view: origin/develop is hidden
+	require.Equal(t, git.ScopeDefault, m.scope)
+
+	m = typeText(t, press(t, m, "b"), "origin/develop")
+	m = press(t, m, "enter")
+	assert.Equal(t, git.ScopeAll, m.scope, "switches to all branches even when commit was already visible")
+	assert.True(t, hasLabel("origin/develop")(*m.Selected()), "origin/develop pill is now decorated on the commit")
+}
+
 func TestPickerJumpUpstreamKeepsScope(t *testing.T) {
 	clone, _ := remoteRepo(t)
-	m := typeText(t, press(t, loaded(t, clone), "b"), "origin/main")
+	m := press(t, loaded(t, clone), "a")
+	require.Equal(t, git.ScopeDefault, m.scope)
+	m = typeText(t, press(t, m, "b"), "origin/main")
 	require.Equal(t, "origin/main", pickerNames(m)[0])
 	m = press(t, m, "enter")
-	assert.Equal(t, git.ScopeDefault, m.scope, "an upstream is part of the default view")
+	assert.Equal(t, git.ScopeDefault, m.scope, "an upstream is part of the local view")
 	assert.Equal(t, clone.Git("rev-parse", "origin/main"), m.selectedHash())
 }
 
@@ -231,11 +249,12 @@ func TestPickerJumpTagOutsideScopeSwitches(t *testing.T) {
 	r.Tag("orphan-tag")
 	r.Checkout("main")
 	r.Git("branch", "-D", "other")
-	m := loaded(t, r)
+	m := press(t, loaded(t, r), "a") // switch to local-only view
+	require.Equal(t, git.ScopeDefault, m.scope)
 
 	m = typeText(t, press(t, m, "b"), "orphan")
 	m = press(t, m, "enter")
-	assert.Equal(t, git.ScopeAll, m.scope, "exhausting the default view switches to all branches")
+	assert.Equal(t, git.ScopeAll, m.scope, "exhausting the local view switches to all branches")
 	assert.Equal(t, orphan, m.selectedHash())
 }
 
@@ -248,7 +267,7 @@ func TestPickerJumpGivesUpAtCap(t *testing.T) {
 	assert.NotEqual(t, old, m.selectedHash())
 	assert.Contains(t, m.Status(), "could not find old")
 	assert.Empty(t, m.jump.hash)
-	assert.LessOrEqual(t, len(m.commits), 350)
+	assert.LessOrEqual(t, len(m.commits), PageSize+jumpMaxCommits)
 }
 
 func TestPickerJumpCanceledByMove(t *testing.T) {
@@ -320,7 +339,7 @@ func TestPickerJumpYieldsToAction(t *testing.T) {
 	m, reload := update(m, actionDoneMsg{selectHash: result})
 	assert.Empty(t, m.jump.hash, "an action's result wins over a jump in progress")
 	m = settle(t, m, tea.Batch(pending, reload))
-	assert.Equal(t, git.ScopeDefault, m.scope)
+	assert.Equal(t, git.ScopeAll, m.scope)
 	assert.Equal(t, result, m.selectedHash())
 	assert.NotEqual(t, old, m.selectedHash())
 	assert.NotContains(t, m.Status(), "could not find")
@@ -349,7 +368,7 @@ func TestPickerJumpCapCountsJumpPages(t *testing.T) {
 	m := typeText(t, press(t, loaded(t, r), "b"), "old")
 	m = press(t, m, "enter")
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeDefault, m.scope)
+	assert.Equal(t, git.ScopeAll, m.scope)
 }
 
 func TestPickerJumpSurvivesFetchReload(t *testing.T) {
@@ -360,7 +379,7 @@ func TestPickerJumpSurvivesFetchReload(t *testing.T) {
 	require.NotEmpty(t, m.jump.hash)
 	m = settle(t, m, tea.Batch(pending, reload))
 	assert.Equal(t, old, m.selectedHash())
-	assert.Equal(t, git.ScopeDefault, m.scope)
+	assert.Equal(t, git.ScopeAll, m.scope)
 	assert.Empty(t, m.jump.hash)
 }
 

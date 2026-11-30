@@ -59,20 +59,19 @@ func TestBranchMenuItems(t *testing.T) {
 	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(cur, ctx)))
 	full := MenuCtx{Current: "develop", Web: web, CanPR: true, RemoteDel: "origin/develop"}
 	fi := BranchMenu(cur, full)
-	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "R", "r", "d", "D", "y", "h", "l"}, itemKeys(fi))
+	assert.Equal(t, []string{"p", "P", "U", "c", "b", "t", "T", "R", "r", "d", "y", "h", "l"}, itemKeys(fi))
 	assert.Equal(t, "Pull (fast-forward)", itemLabel(fi, "p"))
 	assert.Equal(t, "Push", itemLabel(fi, "P"))
 	assert.Equal(t, "Push and open PR", itemLabel(fi, "R"))
 	assert.Equal(t, "Delete…", itemLabel(fi, "d"))
-	assert.Equal(t, "Delete remote origin/develop", itemLabel(fi, "D"))
 	var seps int
 	for _, it := range fi {
 		if it.Separator {
 			seps++
 		}
 	}
-	assert.Equal(t, 4, seps, "[p P U] · [c b t T] · [R] · [r d D] · [y h l]")
-	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "D", "y", "h"},
+	assert.Equal(t, 4, seps, "[p P U] · [c b t T] · [R] · [r d] · [y h l]")
+	assert.Equal(t, []string{"U", "c", "m", "b", "t", "T", "r", "d", "y", "h"},
 		itemKeys(BranchMenu(l, MenuCtx{Current: "develop", CanPR: true, RemoteDel: "origin/feature/login"})), "no p/P/R off the current branch")
 	// detached HEAD: nothing to merge into
 	assert.Equal(t, []string{"U", "c", "b", "t", "T", "r", "d", "y", "h"}, itemKeys(BranchMenu(l, MenuCtx{})))
@@ -262,7 +261,7 @@ func TestRemoteOnlyLabelDeleteKey(t *testing.T) {
 	seed.Commit("feat", map[string]string{"f": "1"})
 	seed.Git("push", "-q", "origin", "f")
 	c := testutil.Clone(t, bare)
-	m := press(t, loaded(t, c), "a") // all branches: origin/f is not on main's history
+	m := loaded(t, c) // opens in all branches by default: origin/f is visible
 	m = selectWhere(t, m, hasLabel("origin/f"))
 
 	m = press(t, m, "x")

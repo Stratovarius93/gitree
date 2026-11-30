@@ -224,30 +224,30 @@ func TestScopeToggle(t *testing.T) {
 	r.Checkout("main")
 	r.Git("branch", "-D", "other")
 	m := loaded(t, r)
-	assert.Equal(t, git.ScopeDefault, m.scope)
-	assert.Len(t, m.rows, 1)
-	assert.Contains(t, m.Status(), "local branches")
+	assert.Equal(t, git.ScopeAll, m.scope)
+	assert.Len(t, m.rows, 2)
+	assert.Contains(t, m.Status(), "all branches")
 
 	next, cmd := update(m, keyMsg("a"))
-	assert.Equal(t, git.ScopeAll, next.scope)
+	assert.Equal(t, git.ScopeDefault, next.scope)
 	var sawLoad bool
 	for _, msg := range collect(cmd) {
 		if lm, ok := msg.(logLoadedMsg); ok {
 			sawLoad = true
 			assert.False(t, lm.append)
-			assert.Equal(t, git.ScopeAll, lm.scope)
+			assert.Equal(t, git.ScopeDefault, lm.scope)
 		}
 	}
 	assert.True(t, sawLoad, "toggling scope issues a log load")
 	m = settle(t, next, cmd)
+	assert.Contains(t, m.Status(), "local branches")
+	assert.Len(t, m.rows, 1)
+
+	m = press(t, m, "a")
+	assert.Equal(t, git.ScopeAll, m.scope)
 	assert.Contains(t, m.Status(), "all branches")
 	assert.Contains(t, m.View(), "all branches")
 	assert.Len(t, m.rows, 2)
-
-	m = press(t, m, "a")
-	assert.Equal(t, git.ScopeDefault, m.scope)
-	assert.Contains(t, m.Status(), "local branches")
-	assert.Len(t, m.rows, 1)
 }
 
 func TestStaleLogIgnored(t *testing.T) {

@@ -260,6 +260,12 @@ func pickerFooter(p pickerState, w int) string {
 // branches (see continueJump).
 func (m Model) startJump(ref git.RefInfo) (tea.Model, tea.Cmd) {
 	m.cancelJump()
+	if m.scope == git.ScopeDefault && ref.Kind == git.RemoteBranch && !m.isUpstream(ref.Name) {
+		m.userMoved = true
+		m.jump = jumpState{hash: ref.Hash, name: ref.Name}
+		m.pendingSelect = ref.Hash
+		return m, m.jumpToAll() // not labelled or walked by the local-only view
+	}
 	for i, r := range m.rows {
 		if r.Commit != nil && r.Commit.Hash == ref.Hash {
 			return m.moveTo(i)
@@ -268,9 +274,6 @@ func (m Model) startJump(ref git.RefInfo) (tea.Model, tea.Cmd) {
 	m.userMoved = true
 	m.jump = jumpState{hash: ref.Hash, name: ref.Name, base: len(m.commits)}
 	m.pendingSelect = ref.Hash
-	if m.scope == git.ScopeDefault && ref.Kind == git.RemoteBranch && !m.isUpstream(ref.Name) {
-		return m, m.jumpToAll() // not walked by the default view
-	}
 	m.setStatus("jump", searchingText(ref.Name))
 	if m.loading {
 		return m, nil // the load in flight continues the jump (onLog)

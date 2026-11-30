@@ -123,32 +123,26 @@ func resetItems() []MenuItem {
 	}
 }
 
-// deleteItems are the Lazygit-style branch deletion submenu items when both
-// local and remote options exist.
+// deleteItems are the 3 options shown when a selected branch label has both
+// local and remote on the same commit: local, remote, or both.
 func deleteItems(l Label, ctx MenuCtx) []MenuItem {
-	var items []MenuItem
-	if l.Kind == LabelBranch && l.Local {
-		label := "Delete local branch " + l.Name
-		if l.Name == ctx.Current {
-			label += " (checked out)"
-		}
-		items = append(items, MenuItem{Key: "d", Label: label, Action: ActDeleteLocal})
+	localLabel := "Delete local branch " + l.Name
+	bothLabel := "Delete both (" + l.Name + " + " + ctx.RemoteDel + ")"
+	if l.Name == ctx.Current {
+		localLabel += " (checked out)"
+		bothLabel += " (checked out)"
 	}
-	if ctx.RemoteDel != "" {
-		items = append(items, MenuItem{Key: "D", Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote})
-		if l.Kind == LabelBranch && l.Local && l.Name != ctx.Current {
-			items = append(items, MenuItem{Key: "b", Label: "Delete both (" + l.Name + " + " + ctx.RemoteDel + ")", Action: ActDeleteBoth})
-		}
+	return []MenuItem{
+		{Key: "d", Label: localLabel, Action: ActDeleteLocal},
+		{Key: "D", Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote},
+		{Key: "b", Label: bothLabel, Action: ActDeleteBoth},
 	}
-	return items
 }
 
-// BranchMenu is the menu for branch l. Pull, push and push+PR are offered
-// only on the checked-out branch (push+PR when ctx.CanPR); merge only into
-// another, checked-out branch; upstream, rename and delete for a local branch
-// (with a Lazygit-style submenu when a remote counterpart exists); remote
-// delete of ctx.RemoteDel when set (`D`, or `d` on a remote-only label); the
-// PR items only when l has a PR.
+// BranchMenu is the menu for branch l. Delete offers:
+// - local-only label: direct local delete (`d`)
+// - remote-only label: direct remote delete (`d`)
+// - combined local+remote label: `d` opens the 3-option submenu (local, remote, both).
 func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 	local := l.Kind == LabelBranch && l.Local
 	current := l.Name == ctx.Current
@@ -172,13 +166,8 @@ func BranchMenu(l Label, ctx MenuCtx) []MenuItem {
 			MenuItem{Key: "r", Label: "Rename", Action: ActRename},
 			MenuItem{Key: "d", Label: delLabel, Action: ActDelete},
 		)
-	}
-	if ctx.RemoteDel != "" {
-		k := "D"
-		if !local {
-			k = "d"
-		}
-		manage = append(manage, MenuItem{Key: k, Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote})
+	} else if ctx.RemoteDel != "" {
+		manage = append(manage, MenuItem{Key: "d", Label: "Delete remote " + ctx.RemoteDel, Action: ActDeleteRemote})
 	}
 	change := []MenuItem{{Key: "c", Label: "Check out", Action: ActCheckout}}
 	if ctx.Current != "" && !current {
@@ -316,22 +305,16 @@ func (m Model) labelCtx(ctx MenuCtx, l Label) MenuCtx {
 	return ctx
 }
 
-// remoteSide is the remote branch of label l: the ref itself for a
-// remote-only label, the upstream of a local branch when that is a live
-// same-named branch on a real remote (even when ahead or behind), or
-// origin/<name> when that remote-tracking branch exists.
+// remoteSide is the remote branch of label l on its commit: the ref itself
+// for a remote-only label, or the remote branch merged into a combined
+// local+remote label (l.Local && l.Remote on the same commit).
 func (m Model) remoteSide(l Label) (remote, branch string, ok bool) {
 	switch {
 	case l.Kind == LabelRemote:
 		return m.repo.SplitRemoteRef(l.Name)
-	case l.Kind == LabelBranch:
-		if t, found := m.track[l.Name]; found {
-			if t.Gone {
-				return "", "", false
-			}
-			if t.Remote != "" && t.Remote != "." && t.UpstreamBranch == l.Name {
-				return t.Remote, t.UpstreamBranch, true
-			}
+	case l.Kind == LabelBranch && l.Remote:
+		if t, found := m.track[l.Name]; found && !t.Gone && t.Remote != "" && t.Remote != "." && t.UpstreamBranch == l.Name {
+			return t.Remote, t.UpstreamBranch, true
 		}
 		if m.repo != nil && m.repo.RemoteBranchExists("origin/"+l.Name) {
 			return "origin", l.Name, true
