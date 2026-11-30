@@ -7,10 +7,16 @@ import (
 	"strings"
 )
 
-// DiffTarget selects what to diff. Hash == "" means working tree vs HEAD.
+// DiffTarget selects what to diff. Hash == "" means working tree vs HEAD unless
+// Staged (index vs HEAD) or UnstagedOnly (working tree vs index) is set.
 // OldPath is the pre-rename path of the file being diffed (optional); with it
 // both paths are passed so git can pair them and show a rename, not an add.
-type DiffTarget struct{ Hash, OldPath string }
+type DiffTarget struct {
+	Hash         string
+	OldPath      string
+	Staged       bool
+	UnstagedOnly bool
+}
 
 // LookPath locates executables; overridable in tests.
 var LookPath = exec.LookPath
@@ -41,9 +47,15 @@ func (r *Repo) Diff(t DiffTarget, path string, width int) (string, error) {
 		}
 		args = appendPaths(args, path, t.OldPath)
 		raw, err = r.run(args...)
+	case t.Staged:
+		args := appendPaths([]string{"diff", "--cached", "--color=always", "-M"}, path, t.OldPath)
+		raw, err = r.run(args...)
 	case path != "" && r.isUntracked(path):
 		// exit code 1 means "differences found"
 		raw, err = r.runAllow([]int{1}, "diff", "--no-index", "--color=always", "/dev/null", path)
+	case t.UnstagedOnly:
+		args := appendPaths([]string{"diff", "--color=always", "-M"}, path, t.OldPath)
+		raw, err = r.run(args...)
 	default:
 		args := []string{"diff", "HEAD", "--color=always", "-M"}
 		args = appendPaths(args, path, t.OldPath)

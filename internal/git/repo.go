@@ -72,6 +72,12 @@ func (r *Repo) runCtx(ctx context.Context, env []string, okCodes []int, args ...
 
 // runStdin is runCtx with stdin fed to git (empty: no input).
 func (r *Repo) runStdin(ctx context.Context, env []string, okCodes []int, stdin string, args ...string) (string, error) {
+	stdout, _, err := r.runBothCtx(ctx, env, okCodes, stdin, args...)
+	return stdout, err
+}
+
+// runBothCtx executes git and returns both stdout and stderr.
+func (r *Repo) runBothCtx(ctx context.Context, env []string, okCodes []int, stdin string, args ...string) (string, string, error) {
 	full := append([]string{"-C", r.root}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	if stdin != "" {
@@ -95,13 +101,13 @@ func (r *Repo) runStdin(ctx context.Context, env []string, okCodes []int, stdin 
 			ce.ExitCode = ee.ExitCode()
 			for _, c := range okCodes {
 				if c == ce.ExitCode {
-					return stdout.String(), nil
+					return stdout.String(), stderr.String(), nil
 				}
 			}
 		} else {
 			ce.Stderr = err.Error()
 		}
-		return "", ce
+		return stdout.String(), stderr.String(), ce
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }

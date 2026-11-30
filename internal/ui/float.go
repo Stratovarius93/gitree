@@ -34,13 +34,26 @@ func (m Model) floatWindow() (floatWin, bool) {
 	return floatWin{}, false
 }
 
+// subFloatWindow is an optional secondary modal stacked above floatWindow
+// (used by the centered Push progress/result modal over // WIP).
+func (m Model) subFloatWindow() (floatWin, bool) {
+	if (m.mode == ModePreviewFiles || m.mode == ModePreviewDiff) && m.preview.push != nil {
+		return m.pushModalWindow()
+	}
+	return floatWin{}, false
+}
+
 // overlayFloat composites the open overlay over the table lines.
 func (m Model) overlayFloat(lines []string) []string {
 	win, ok := m.floatWindow()
 	if !ok {
 		return lines
 	}
-	return spliceBox(lines, win.render(), win.x, win.y, win.w, win.h)
+	lines = spliceBox(lines, win.render(), win.x, win.y, win.w, win.h)
+	if sub, ok := m.subFloatWindow(); ok {
+		lines = spliceBox(lines, sub.render(), sub.x, sub.y, sub.w, sub.h)
+	}
+	return lines
 }
 
 // fitFloat sizes a window to title and content (each line plus extra cells),

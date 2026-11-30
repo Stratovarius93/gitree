@@ -324,7 +324,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == ModeDetail {
 			return m, tea.Batch(m.maybeLoadMore(), m.resizeDetail())
 		}
-		if m.mode == ModePreviewDiff {
+		if m.mode == ModePreviewFiles || m.mode == ModePreviewDiff {
 			return m, tea.Batch(m.maybeLoadMore(), m.resizePreview())
 		}
 		return m, m.maybeLoadMore()
@@ -341,6 +341,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onPreviewFiles(msg)
 	case previewDiffMsg:
 		return m.onPreviewDiff(msg)
+	case previewDebounceMsg:
+		return m.onPreviewDebounce(msg)
+	case wipStageDoneMsg:
+		return m.onWIPStageDone(msg)
+	case wipCommitDoneMsg:
+		return m.onWIPCommitDone(msg)
+	case wipPushDoneMsg:
+		return m.onWIPPushDone(msg)
 	case logLoadedMsg:
 		nm, cmd := m.onLog(msg)
 		// Stats for the page load in the background; the graph never waits.

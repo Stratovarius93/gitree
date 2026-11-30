@@ -36,7 +36,7 @@ func mixedRepo(t *testing.T) (*testutil.Repo, string) {
 
 func viewText(m Model) string { return ansi.Strip(m.View()) }
 
-func TestSpaceOpensFileList(t *testing.T) {
+func TestSpaceOpensSplitFileListAndLiveDiff(t *testing.T) {
 	r, _ := mixedRepo(t)
 	m := press(t, sized(loaded(t, r), 120, 30), "space")
 	assert.Equal(t, ModePreviewFiles, m.mode)
@@ -46,7 +46,8 @@ func TestSpaceOpensFileList(t *testing.T) {
 	}
 	assert.NotContains(t, v, "4 files  +", "the header has the totals: no footer repeats them")
 	assert.Contains(t, v, "╭")
-	assert.NotContains(t, v, "three", "first level lists files only, no diff")
+	// First file (add.txt) diff is automatically previewed in the right pane
+	assert.Contains(t, v, "+fresh", "selected file diff shows automatically on the right")
 	assertFits(t, m)
 }
 
@@ -61,45 +62,46 @@ func TestPreviewFileListHasNoTotalsFooter(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(v, "1 file"))
 }
 
-func TestSpaceOnFileOpensDiff(t *testing.T) {
+func TestCursorMoveUpdatesRightDiffAutomatically(t *testing.T) {
 	r, _ := mixedRepo(t)
-	m := press(t, sized(loaded(t, r), 120, 30), "space", "j", "space")
-	require.Equal(t, ModePreviewDiff, m.mode)
-	path := m.preview.files[m.preview.sel].Path
+	m := press(t, sized(loaded(t, r), 120, 30), "space")
+	require.Equal(t, ModePreviewFiles, m.mode)
+
+	// Move cursor down with j until mod.txt is selected; no space/enter needed!
+	for range len(m.preview.files) {
+		if m.preview.files[m.preview.sel].Path == "mod.txt" {
+			break
+		}
+		m = press(t, m, "j")
+	}
+	require.Equal(t, "mod.txt", m.preview.files[m.preview.sel].Path)
 	v := viewText(m)
-	assert.Contains(t, v, path)
+	assert.Contains(t, v, "+three")
 	assert.Contains(t, v, "@@")
 	assertFits(t, m)
-
-	m = press(t, sized(loaded(t, r), 120, 30), "space")
-	for i, f := range m.preview.files {
-		if f.Path == "mod.txt" {
-			m.preview.sel = i
-		}
-	}
-	m = press(t, m, "space")
-	require.Equal(t, ModePreviewDiff, m.mode)
-	assert.Contains(t, viewText(m), "+three")
 }
 
-func TestEscBackAndClose(t *testing.T) {
+func TestTabFocusesDiffAndEscReturnsThenCloses(t *testing.T) {
 	r, _ := mixedRepo(t)
-	m := press(t, sized(loaded(t, r), 120, 30), "space", "j", "j", "space")
-	require.Equal(t, ModePreviewDiff, m.mode)
+	m := press(t, sized(loaded(t, r), 120, 30), "space", "j", "j", "tab")
+	require.Equal(t, ModePreviewFiles, m.mode)
+	require.Equal(t, paneDiff, m.preview.focus)
 	sel := m.preview.sel
 	m = press(t, m, "esc")
 	assert.Equal(t, ModePreviewFiles, m.mode)
+	assert.Equal(t, paneChanges, m.preview.focus)
 	assert.Equal(t, sel, m.preview.sel)
 	m = press(t, m, "esc")
 	assert.Equal(t, ModeList, m.mode)
-	assert.NotContains(t, viewText(m), "files")
+	assert.NotContains(t, viewText(m), "4 files:")
 }
 
 func TestPreviewDiffScrolls(t *testing.T) {
 	noDelta(t)
 	r := testutil.NewRepo(t)
 	r.Commit("long", map[string]string{"a.txt": strings.Repeat("line\n", 100)})
-	m := press(t, sized(loaded(t, r), 100, 20), "space", "space")
+	m := press(t, sized(loaded(t, r), 100, 20), "space", "tab")
+	require.Equal(t, paneDiff, m.preview.focus)
 	require.Equal(t, 0, m.preview.vp.YOffset)
 	m = press(t, m, "ctrl+d")
 	assert.Greater(t, m.preview.vp.YOffset, 0)
@@ -126,7 +128,7 @@ func TestPreviewOnBranchUsesTip(t *testing.T) {
 	assert.NotContains(t, v, "c.txt")
 }
 
-func TestPreviewOnWIP(t *testing.T) {
+func TestPreviewOnWIPLiveDiffOnCursorMove(t *testing.T) {
 	noDelta(t)
 	r := testutil.NewRepo(t)
 	r.Commit("first", map[string]string{"a.txt": "a\n"})
@@ -139,22 +141,24 @@ func TestPreviewOnWIP(t *testing.T) {
 	assert.Contains(t, v, "M  a.txt")
 	assert.Contains(t, v, "?  new.txt")
 	assert.Contains(t, v, "// WIP")
+	assert.Contains(t, v, "+b", "first file diff is already shown on the right")
 
-	m = press(t, m, "j", "space")
-	require.Equal(t, ModePreviewDiff, m.mode)
+	// Moving down with j immediately previews new.txt on the right without pressing space!
+	m = press(t, m, "j")
+	assert.Equal(t, ModePreviewFiles, m.mode)
 	assert.Contains(t, viewText(m), "+hello")
 }
 
 func TestPreviewRenamedFileDiff(t *testing.T) {
 	r, _ := mixedRepo(t)
 	m := press(t, sized(loaded(t, r), 120, 30), "space")
-	for i, f := range m.preview.files {
-		if f.Status == 'R' {
-			m.preview.sel = i
+	for range len(m.preview.files) {
+		if m.preview.files[m.preview.sel].Status == 'R' {
+			break
 		}
+		m = press(t, m, "j")
 	}
-	m = press(t, m, "space")
-	require.Equal(t, ModePreviewDiff, m.mode)
+	require.Equal(t, byte('R'), m.preview.files[m.preview.sel].Status)
 	v := viewText(m)
 	assert.Contains(t, v, "rename")
 	assert.NotContains(t, v, "new file mode")
@@ -166,7 +170,7 @@ func TestPreviewStaleMessagesDropped(t *testing.T) {
 	m := press(t, sized(loaded(t, r), 120, 30), "space")
 	m, _ = update(m, previewFilesMsg{key: "other", files: []git.FileChange{{Status: 'M', Path: "zzz"}}})
 	assert.NotContains(t, viewText(m), "zzz")
-	m, _ = update(m, previewDiffMsg{key: hash, path: "mod.txt", diff: "late"})
+	m, _ = update(m, previewDiffMsg{key: hash, path: "mod.txt", diff: "late"}) // seq 0 != current seq
 	assert.Equal(t, ModePreviewFiles, m.mode)
 	assert.NotContains(t, viewText(m), "late")
 }
@@ -177,9 +181,9 @@ func TestPreviewSmallTerminal(t *testing.T) {
 		m := sized(loaded(t, r), sz[0], sz[1])
 		m = press(t, m, "space")
 		assertFits(t, m)
-		m = press(t, m, "space")
+		m = press(t, m, "tab")
 		assertFits(t, m)
-		m = press(t, m, "j", "esc", "j", "space")
+		m = press(t, m, "j", "esc", "j", "esc")
 		assertFits(t, m)
 	}
 }

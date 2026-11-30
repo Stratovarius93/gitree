@@ -66,7 +66,7 @@ Or download a prebuilt binary for Linux or macOS (amd64 and arm64) from the
 for example on Linux (x86-64):
 
 ```sh
-VERSION=0.7.0  # the latest release, without the "v"
+VERSION=0.8.0  # the latest release, without the "v"
 curl -sL "https://github.com/Stratovarius93/gitree/releases/download/v${VERSION}/gitree_${VERSION}_linux_amd64.tar.gz" | tar -xz gitree
 sudo mv gitree /usr/local/bin/
 ```
@@ -125,7 +125,7 @@ The in-app help (`?`) shows the same table.
 | `enter` | Open / close commit detail |
 | `tab` | Switch focus |
 | `esc` | Close |
-| `space` | Preview |
+| `space` | Split preview (files on the left, live diff on the right with `j`/`k`; on `// WIP`: `space`/`a` stages or unstages, `tab` switches panes, `c` commits, `p` pushes with log) |
 | `x` | Action menu |
 | `c` | Check out the selected branch (asks which when the row has several; a commit without branches is checked out detached). Always asks first: only `y` confirms |
 | `y` | Copy branch name or hash |

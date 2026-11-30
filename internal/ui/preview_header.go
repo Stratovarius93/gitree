@@ -34,10 +34,13 @@ func (m Model) previewHeader(iw int) []string {
 	return append(lines, rule)
 }
 
-// previewListRows is how many file rows fit below the header.
+// previewListRows is how many file rows fit in the active file list.
 func (m Model) previewListRows() int {
-	iw, _ := m.previewInner()
-	return max(m.previewBodyHeight()-len(m.previewHeader(iw)), 1)
+	lw, _, _ := m.previewColumns()
+	if m.preview.commit == nil {
+		return m.wipActiveListRows()
+	}
+	return max(m.previewBodyHeight()-len(m.previewHeader(lw)), 1)
 }
 
 // previewHeaderLines is the full header, each line at most iw cells: the

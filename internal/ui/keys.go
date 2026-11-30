@@ -7,8 +7,8 @@ type keyMap struct {
 	Up, Down, Top, Bottom key.Binding
 	HalfDown, HalfUp      key.Binding
 	Scope                 key.Binding
-	Enter, Tab, Esc       key.Binding
-	Space                 key.Binding
+	Enter, Tab, ShiftTab  key.Binding
+	Esc, Space            key.Binding
 	Search, Next, Prev    key.Binding
 	Branch                key.Binding
 	Menu, Copy, OpenPR    key.Binding
@@ -28,8 +28,9 @@ var keys = keyMap{
 	HalfUp:   key.NewBinding(key.WithKeys("ctrl+u", "pgup"), key.WithHelp("ctrl+u", "half page up")),
 	Scope:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "local / all branches")),
 	Enter:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open/close details")),
-	Space:    key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "preview")),
+	Space:    key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "preview / WIP")),
 	Tab:      key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch focus")),
+	ShiftTab: key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous pane")),
 	Esc:      key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "close")),
 	Search:   key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search message, author, branches and hash")),
 	Branch:   key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "find branch")),

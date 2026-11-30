@@ -91,6 +91,108 @@ func parseStatus(out string) []FileChange {
 	return files
 }
 
+// WorkingStatus splits working tree changes into unstaged (worktree vs index,
+// plus untracked '?' files) and staged (index vs HEAD). A partially staged
+// file (e.g. 'MM') appears in both lists with its respective line counts.
+func (r *Repo) WorkingStatus() (unstaged, staged []FileChange, err error) {
+	out, err := r.run("status", "--porcelain=v2", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, nil, err
+	}
+	unstaged, staged = parseSplitStatus(out)
+	hasTrackedUnstaged := false
+	for _, f := range unstaged {
+		if f.Status != '?' {
+			hasTrackedUnstaged = true
+			break
+		}
+	}
+	var uNums map[string][2]int
+	if hasTrackedUnstaged {
+		uNums, err = r.numstat("diff", "--numstat", "-z", "-M")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	for i := range unstaged {
+		f := &unstaged[i]
+		if f.Status == '?' {
+			f.Added = countLines(filepath.Join(r.root, f.Path))
+			continue
+		}
+		if n, ok := uNums[f.Path]; ok {
+			f.Added, f.Deleted = n[0], n[1]
+		}
+	}
+	if len(staged) > 0 {
+		sNums, err := r.numstat("diff", "--cached", "--numstat", "-z", "-M")
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range staged {
+			f := &staged[i]
+			if n, ok := sNums[f.Path]; ok {
+				f.Added, f.Deleted = n[0], n[1]
+			}
+		}
+	}
+	return unstaged, staged, nil
+}
+
+// parseSplitStatus parses `git status --porcelain=v2 -z` into separate
+// unstaged and staged slices.
+func parseSplitStatus(out string) (unstaged, staged []FileChange) {
+	recs := strings.Split(out, "\x00")
+	for i := 0; i < len(recs); i++ {
+		rec := recs[i]
+		if rec == "" {
+			continue
+		}
+		switch rec[0] {
+		case '?':
+			unstaged = append(unstaged, FileChange{Status: '?', Path: rec[2:]})
+		case '1', 'u':
+			n := 9
+			if rec[0] == 'u' {
+				n = 11
+			}
+			f := strings.SplitN(rec, " ", n)
+			if len(f) < n || len(f[1]) < 2 {
+				continue
+			}
+			xy, path := f[1], f[n-1]
+			if rec[0] == 'u' {
+				unstaged = append(unstaged, FileChange{Status: 'M', Path: path})
+				continue
+			}
+			if xy[0] != '.' {
+				staged = append(staged, FileChange{Status: statusFromXY(xy[:1]), Path: path, Staged: true})
+			}
+			if xy[1] != '.' {
+				unstaged = append(unstaged, FileChange{Status: statusFromXY(xy[1:2]), Path: path})
+			}
+		case '2':
+			f := strings.SplitN(rec, " ", 10)
+			if len(f) < 10 || len(f[1]) < 2 {
+				continue
+			}
+			xy, path := f[1], f[9]
+			var oldPath string
+			if i+1 < len(recs) {
+				i++
+				oldPath = recs[i]
+			}
+			if xy[0] != '.' {
+				staged = append(staged, FileChange{Status: 'R', Path: path, OldPath: oldPath, Staged: true})
+			}
+			if xy[1] != '.' {
+				unstaged = append(unstaged, FileChange{Status: statusFromXY(xy[1:2]), Path: path})
+			}
+		}
+	}
+	return unstaged, staged
+}
+
 // HasTrackedChanges reports whether any tracked file differs from HEAD.
 func (r *Repo) HasTrackedChanges() (bool, error) {
 	out, err := r.run("status", "--porcelain=v2", "--untracked-files=no")

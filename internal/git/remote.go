@@ -307,48 +307,57 @@ func (r *Repo) PushPlan() (PushPlan, error) {
 // same-named remote branch, with explicit refspecs. It never forces: a
 // rejected push is ErrRejected.
 func (r *Repo) Push(ctx context.Context, want PushPlan) error {
+	_, err := r.PushWithLog(ctx, want)
+	return err
+}
+
+// PushWithLog is Push, also returning the sanitized multi-line output printed
+// by git on stdout and stderr.
+func (r *Repo) PushWithLog(ctx context.Context, want PushPlan) (string, error) {
 	branch, t, ok, err := r.currentTrack()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if branch != want.Branch {
-		return ErrBranchChanged
+		return "", ErrBranchChanged
 	}
 	plan, err := PlanPush(branch, t, ok)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !plan.samePlace(want) {
-		return ErrBranchChanged
+		return "", ErrBranchChanged
 	}
 	refspec := "refs/heads/" + plan.Branch + ":refs/heads/" + plan.Target
 	args := append(slices.Clone(netArgs), "push", "--porcelain")
 	if plan.Kind == PushNewBranch {
 		remotes, err := r.remotes()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !slices.Contains(remotes, plan.Remote) {
-			return errors.New("no remote '" + plan.Remote + "'")
+			return "", errors.New("no remote '" + plan.Remote + "'")
 		}
 		args = append(args, "-u")
 	}
 	args = append(args, plan.Remote, refspec)
 	ctx, cancel := context.WithTimeout(ctx, NetworkTimeout)
 	defer cancel()
-	if _, err := r.runCtx(ctx, actionEnv, nil, args...); err != nil {
+	stdout, stderr, err := r.runBothCtx(ctx, actionEnv, nil, "", args...)
+	logOut := SanitizeMultiline(joinOutput(stderr, stdout))
+	if err != nil {
 		var ce *CmdError
 		if ctx.Err() == nil && errors.As(err, &ce) {
 			if rejected(ce.Stdout + ce.Stderr) {
-				return ErrRejected
+				return logOut, ErrRejected
 			}
 			if reason, ok := remoteRejected(ce.Stdout, ce.Stderr); ok {
-				return errors.New(reason)
+				return logOut, errors.New(reason)
 			}
 		}
-		return netError(ctx, err)
+		return logOut, netError(ctx, err)
 	}
-	return nil
+	return logOut, nil
 }
 
 // remoteRejected explains a push the remote refused for its own reasons (a

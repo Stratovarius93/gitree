@@ -7,6 +7,7 @@ import (
 	"github.com/Stratovarius93/gitree/internal/colors"
 	"github.com/Stratovarius93/gitree/internal/git"
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -17,28 +18,44 @@ import (
 // commit hash, or wipKey); a message that no longer matches is dropped.
 type (
 	previewFilesMsg struct {
-		key     string
-		files   []git.FileChange
-		meta    *git.CommitMeta // nil for the working tree or when unreadable
-		err     error
-		refresh bool // reload of an open window: keep selection
+		key      string
+		files    []git.FileChange
+		unstaged []git.FileChange
+		staged   []git.FileChange
+		meta     *git.CommitMeta // nil for the working tree or when unreadable
+		err      error
+		refresh  bool // reload of an open window: keep selection
 	}
 	previewDiffMsg struct {
 		key, path, diff string
+		seq             int
 		err             error
+	}
+	previewDebounceMsg struct {
+		seq int
 	}
 )
 
 // wipKey is the preview key of the // WIP row (never a valid commit hash).
 const wipKey = "wip"
 
-// Overlay size: 65 % × 70 % of the screen, but never smaller than these
-// minimums unless the terminal itself is smaller.
+// Overlay size: spacious split-pane window, clamped to small terminals.
 const (
-	previewWidthPct  = 65
-	previewHeightPct = 70
+	previewWidthPct  = 92
+	previewHeightPct = 86
 	previewMinWidth  = 34
 	previewMinHeight = 10
+	previewSplitMinW = 48
+)
+
+// previewPane identifies which quadrant currently holds keyboard focus.
+type previewPane int
+
+const (
+	paneChanges previewPane = iota // commit file list, or WIP unstaged list (top-left)
+	paneStaged                     // WIP staged + committed list (bottom-left)
+	paneDiff                       // right-hand live diff viewport
+	paneCommit                     // WIP commit message text input
 )
 
 // previewState is the floating window over the table (ModePreviewFiles and
@@ -51,13 +68,27 @@ type previewState struct {
 	lane    int             // its graph column, which colors the pills
 	meta    *git.CommitMeta // committer and co-authors, once loaded
 	files   []git.FileChange
-	sel     int // selected file
-	off     int // first visible file
+	sel     int // selected file (commit mode)
+	off     int // first visible file (commit mode)
 	err     string
 	loading bool // the file list is loading
 
-	vp          viewport.Model // diff of files[sel] in ModePreviewDiff
+	// WIP quadrant state
+	unstaged     []git.FileChange
+	staged       []git.FileChange
+	committed    []committedFile
+	uSel, uOff   int
+	sSel, sOff   int
+	focus        previewPane
+	lastListPane previewPane
+	commitInput  textinput.Model
+	commitErr    string
+	mutating     bool
+	push         *wipPushState
+
+	vp          viewport.Model // live diff of the selected file
 	diffLoading bool
+	diffSeq     int
 }
 
 // hash is the commit the preview shows, "" for the working tree.
@@ -66,6 +97,17 @@ func (p previewState) hash() string {
 		return ""
 	}
 	return p.key
+}
+
+// keepWIPOpen reports whether an open // WIP window has active session state
+// (committed files awaiting push, an open push modal, or a draft message) and
+// must remain open even if WorkingFiles becomes empty.
+func (p previewState) keepWIPOpen() bool {
+	if p.key != wipKey {
+		return false
+	}
+	return len(p.committed) > 0 || p.push != nil || p.mutating ||
+		p.focus == paneCommit || strings.TrimSpace(p.commitInput.Value()) != ""
 }
 
 // previewBox is the overlay's outer size and position. ok is false when the
@@ -80,31 +122,54 @@ func (m Model) previewBox() (x, y, w, h int, ok bool) {
 	return (m.width - w) / 2, (avail - h) / 2, w, h, true
 }
 
-// previewInner is the area inside the border.
+// previewInner is the area inside the outer border.
 func (m Model) previewInner() (w, h int) {
 	_, _, bw, bh, _ := m.previewBox()
 	return max(bw-2, 1), max(bh-2, 1)
 }
 
-// previewFooter is how many bottom lines (blank + footer) the window keeps
-// below the diff. The file list has none: its header already shows the totals.
-func (m Model) previewFooter(innerH int) int {
-	if m.mode != ModePreviewDiff {
-		return 0
+// previewColumns splits the inner width into left and right columns (with a
+// 1-cell gap between them) when wide enough; on narrow screens split is false.
+func (m Model) previewColumns() (leftW, rightW int, split bool) {
+	iw, _ := m.previewInner()
+	if iw < previewSplitMinW {
+		return iw, iw, false
 	}
-	switch {
-	case innerH >= 4:
-		return 2
-	case innerH >= 2:
+	leftW = min(max(iw*43/100, 22), 56)
+	rightW = iw - leftW - 1
+	if rightW < 20 {
+		return iw, iw, false
+	}
+	return leftW, rightW, true
+}
+
+// previewFooterLines reserves 1 bottom line for contextual key hints when
+// tall enough.
+func (m Model) previewFooterLines(innerH int) int {
+	if innerH >= 6 {
 		return 1
 	}
 	return 0
 }
 
-// previewBodyHeight is the number of lines for the file list or the diff.
+// previewBodyHeight is the height available for the columns above the footer.
 func (m Model) previewBodyHeight() int {
 	_, ih := m.previewInner()
-	return max(ih-m.previewFooter(ih), 1)
+	return max(ih-m.previewFooterLines(ih), 1)
+}
+
+// diffViewportSize is the inner width and height of the diff viewport.
+func (m Model) diffViewportSize() (w, h int) {
+	_, rightW, split := m.previewColumns()
+	bh := m.previewBodyHeight()
+	if split {
+		if bh >= 3 && rightW >= 4 {
+			return max(rightW-2, 1), max(bh-2, 1)
+		}
+		return max(rightW, 1), max(bh, 1)
+	}
+	iw, _ := m.previewInner()
+	return max(iw, 1), max(bh, 1)
 }
 
 // openPreview opens the window on the selected row and loads its files.
@@ -113,7 +178,19 @@ func (m Model) openPreview() (tea.Model, tea.Cmd) {
 	if r == nil {
 		return m, nil
 	}
-	p := previewState{key: wipKey, title: "// WIP", loading: true}
+	title := "// WIP"
+	if m.branch != "" {
+		title = "// WIP · " + m.branch
+	}
+	p := previewState{
+		key:          wipKey,
+		title:        title,
+		loading:      true,
+		focus:        paneChanges,
+		lastListPane: paneChanges,
+		commitInput:  newWIPCommitInput(),
+		diffSeq:      1,
+	}
 	if r.Commit != nil {
 		p.key = r.Commit.Hash
 		p.title = shortHash(r.Commit.Hash) + " " + r.Commit.Subject
@@ -121,6 +198,8 @@ func (m Model) openPreview() (tea.Model, tea.Cmd) {
 		p.commit, p.labels, p.lane = &c, r.Labels, r.Lane
 	}
 	m.preview = p
+	vw, vh := m.diffViewportSize()
+	m.preview.vp = viewport.New(vw, vh)
 	m.mode = ModePreviewFiles
 	return m, m.loadPreviewFiles(false)
 }
@@ -130,19 +209,32 @@ func (m Model) openPreview() (tea.Model, tea.Cmd) {
 func (m Model) loadPreviewFiles(refresh bool) tea.Cmd {
 	repo, hash, k := m.repo, m.preview.hash(), m.preview.key
 	return func() tea.Msg {
-		var files []git.FileChange
+		var files, unstaged, staged []git.FileChange
 		var meta *git.CommitMeta
 		var err error
 		if hash == "" {
 			files, err = repo.WorkingFiles()
+			if err != nil && unborn(repo) {
+				files, err = nil, nil
+			}
+			if err == nil {
+				unstaged, staged, err = repo.WorkingStatus()
+			}
 		} else {
 			files, err = repo.CommitFiles(hash)
-			// The header falls back to the log's fields without it.
 			if cm, merr := repo.CommitMeta(hash); merr == nil {
 				meta = &cm
 			}
 		}
-		return previewFilesMsg{key: k, files: files, meta: meta, err: err, refresh: refresh}
+		return previewFilesMsg{
+			key:      k,
+			files:    files,
+			unstaged: unstaged,
+			staged:   staged,
+			meta:     meta,
+			err:      err,
+			refresh:  refresh,
+		}
 	}
 }
 
@@ -154,64 +246,144 @@ func shortHash(h string) string {
 }
 
 func (m Model) onPreviewFiles(msg previewFilesMsg) (tea.Model, tea.Cmd) {
-	if m.mode == ModeList || msg.key != m.preview.key {
+	if (m.mode != ModePreviewFiles && m.mode != ModePreviewDiff) || msg.key != m.preview.key {
 		return m, nil
 	}
-	m.preview.loading = false
+	p := &m.preview
+	p.loading = false
 	if msg.meta != nil {
-		m.preview.meta = msg.meta
+		p.meta = msg.meta
 	}
 	if msg.err != nil {
-		m.preview.err = msg.err.Error()
+		p.err = msg.err.Error()
 		return m, nil
 	}
-	m.preview.err = ""
+	p.err = ""
+	p.files = msg.files
+	if p.commit == nil {
+		p.unstaged = msg.unstaged
+		p.staged = msg.staged
+		if !msg.refresh && len(p.unstaged) == 0 && p.wipBottomLen() > 0 {
+			p.focus = paneStaged
+			p.lastListPane = paneStaged
+		}
+		m.clampWIPSelection()
+		return m, m.loadPreviewDiffNow()
+	}
 	if msg.refresh {
-		p := &m.preview
-		p.files = msg.files
 		p.sel = max(min(p.sel, len(p.files)-1), 0)
 		p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(p.files))
-		if m.mode == ModePreviewDiff {
-			if len(p.files) == 0 {
-				m.mode = ModePreviewFiles
-				return m, nil
-			}
-			return m, m.resizePreview()
+	} else {
+		p.sel, p.off = 0, 0
+	}
+	return m, m.loadPreviewDiffNow()
+}
+
+// selectedPreviewTarget identifies what file and git diff target the right
+// preview quadrant should display right now.
+func (m Model) selectedPreviewTarget() (git.DiffTarget, git.FileChange, bool) {
+	p := m.preview
+	if p.commit != nil {
+		if p.sel < 0 || p.sel >= len(p.files) {
+			return git.DiffTarget{}, git.FileChange{}, false
 		}
-		return m, nil
+		f := p.files[p.sel]
+		return git.DiffTarget{Hash: p.commit.Hash, OldPath: f.OldPath}, f, true
 	}
-	m.preview.files = msg.files
-	m.preview.sel, m.preview.off = 0, 0
-	return m, nil
+	pane := p.lastListPane
+	if pane != paneChanges && pane != paneStaged {
+		pane = paneChanges
+	}
+	if pane == paneChanges {
+		if p.uSel >= 0 && p.uSel < len(p.unstaged) {
+			f := p.unstaged[p.uSel]
+			return git.DiffTarget{UnstagedOnly: true, OldPath: f.OldPath}, f, true
+		}
+		if p.wipBottomLen() > 0 {
+			pane = paneStaged
+		} else {
+			return git.DiffTarget{}, git.FileChange{}, false
+		}
+	}
+	if p.sSel >= 0 && p.sSel < len(p.staged) {
+		f := p.staged[p.sSel]
+		return git.DiffTarget{Staged: true, OldPath: f.OldPath}, f, true
+	}
+	if idx := p.sSel - len(p.staged); idx >= 0 && idx < len(p.committed) {
+		cf := p.committed[idx]
+		return git.DiffTarget{Hash: cf.CommitHash, OldPath: cf.File.OldPath}, cf.File, true
+	}
+	return git.DiffTarget{}, git.FileChange{}, false
 }
 
-// openPreviewDiff switches to the second level for the selected file.
-func (m Model) openPreviewDiff() (tea.Model, tea.Cmd) {
-	if m.preview.sel >= len(m.preview.files) {
-		return m, nil
+// loadPreviewDiffNow resets the diff viewport and immediately fetches the diff
+// for the currently selected file.
+func (m *Model) loadPreviewDiffNow() tea.Cmd {
+	m.preview.diffSeq++
+	vw, vh := m.diffViewportSize()
+	m.preview.vp = viewport.New(vw, vh)
+	target, f, ok := m.selectedPreviewTarget()
+	if !ok {
+		m.preview.diffLoading = false
+		m.preview.vp.SetContent(floatMuted.Render(" no file selected"))
+		return nil
 	}
-	m.mode = ModePreviewDiff
-	return m, m.resizePreview()
-}
-
-// resizePreview (re)creates the diff viewport for the current window size and
-// reloads the diff, which is rendered for the window width.
-func (m *Model) resizePreview() tea.Cmd {
-	iw, _ := m.previewInner()
-	m.preview.vp = viewport.New(iw, m.previewBodyHeight())
-	m.preview.vp.SetContent(" loading…")
 	m.preview.diffLoading = true
-	f := m.preview.files[m.preview.sel]
-	repo, k, hash := m.repo, m.preview.key, m.preview.hash()
-	return func() tea.Msg {
-		d, err := repo.Diff(git.DiffTarget{Hash: hash, OldPath: f.OldPath}, f.Path, iw-1)
-		return previewDiffMsg{key: k, path: f.Path, diff: d, err: err}
+	m.preview.vp.SetContent(" loading…")
+	return m.fetchPreviewDiff(m.preview.diffSeq, target, f)
+}
+
+// debouncePreviewDiff schedules a debounced diff reload after cursor movement.
+func (m *Model) debouncePreviewDiff() tea.Cmd {
+	m.preview.diffSeq++
+	vw, vh := m.diffViewportSize()
+	m.preview.vp = viewport.New(vw, vh)
+	_, _, ok := m.selectedPreviewTarget()
+	if !ok {
+		m.preview.diffLoading = false
+		m.preview.vp.SetContent(floatMuted.Render(" no file selected"))
+		return nil
 	}
+	m.preview.diffLoading = true
+	m.preview.vp.SetContent(" loading…")
+	return after(detailDebounce, previewDebounceMsg{seq: m.preview.diffSeq})
+}
+
+func (m Model) onPreviewDebounce(msg previewDebounceMsg) (tea.Model, tea.Cmd) {
+	if (m.mode != ModePreviewFiles && m.mode != ModePreviewDiff) || msg.seq != m.preview.diffSeq {
+		return m, nil
+	}
+	target, f, ok := m.selectedPreviewTarget()
+	if !ok {
+		m.preview.diffLoading = false
+		return m, nil
+	}
+	return m, m.fetchPreviewDiff(msg.seq, target, f)
+}
+
+func (m Model) fetchPreviewDiff(seq int, target git.DiffTarget, f git.FileChange) tea.Cmd {
+	vw, _ := m.diffViewportSize()
+	repo, k := m.repo, m.preview.key
+	width := max(vw-1, 1)
+	return func() tea.Msg {
+		d, err := repo.Diff(target, f.Path, width)
+		return previewDiffMsg{key: k, path: f.Path, seq: seq, diff: d, err: err}
+	}
+}
+
+// resizePreview rebuilds the diff viewport for the new window dimensions and
+// reloads the diff formatted to the new width.
+func (m *Model) resizePreview() tea.Cmd {
+	if m.preview.commit == nil {
+		lw, _, _ := m.previewColumns()
+		m.preview.commitInput.Width = max(lw-6, 10)
+	}
+	return m.loadPreviewDiffNow()
 }
 
 func (m Model) onPreviewDiff(msg previewDiffMsg) (tea.Model, tea.Cmd) {
 	p := &m.preview
-	if m.mode != ModePreviewDiff || msg.key != p.key || p.sel >= len(p.files) || msg.path != p.files[p.sel].Path {
+	if (m.mode != ModePreviewFiles && m.mode != ModePreviewDiff) || msg.key != p.key || msg.seq == 0 || msg.seq != p.diffSeq {
 		return m, nil
 	}
 	p.diffLoading = false
@@ -219,25 +391,47 @@ func (m Model) onPreviewDiff(msg previewDiffMsg) (tea.Model, tea.Cmd) {
 		p.vp.SetContent(" error: " + msg.err.Error())
 		return m, nil
 	}
-	iw, _ := m.previewInner()
+	if strings.TrimSpace(msg.diff) == "" {
+		p.vp.SetContent(floatMuted.Render(" (no textual diff)"))
+		return m, nil
+	}
+	vw, _ := m.diffViewportSize()
 	var lines []string
 	for _, l := range strings.Split(strings.TrimRight(msg.diff, "\n"), "\n") {
-		lines = append(lines, " "+ansi.Truncate(l, iw-1, "…"))
+		lines = append(lines, " "+ansi.Truncate(l, max(vw-1, 1), "…"))
 	}
 	p.vp.SetContent(strings.Join(lines, "\n"))
 	p.vp.GotoTop()
 	return m, nil
 }
 
-// updatePreview routes keys while the window is open.
+// updatePreview routes keys while the preview window is open.
 func (m Model) updatePreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.preview.push != nil {
+		return m.updateWIPPushModal(msg)
+	}
+	if m.preview.commit == nil && m.preview.focus == paneCommit {
+		return m.updateWIPCommitInput(msg)
+	}
 	if key.Matches(msg, keys.Quit) {
 		return m, tea.Quit
 	}
-	if m.mode == ModePreviewDiff {
-		vp := &m.preview.vp
+	if m.preview.commit == nil {
+		return m.updateWIPPreview(msg)
+	}
+	return m.updateCommitPreview(msg)
+}
+
+func (m Model) updateCommitPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	p := &m.preview
+	if p.focus == paneDiff || m.mode == ModePreviewDiff {
+		vp := &p.vp
 		switch {
 		case key.Matches(msg, keys.Esc):
+			p.focus = paneChanges
+			m.mode = ModePreviewFiles
+		case key.Matches(msg, keys.Tab), key.Matches(msg, keys.ShiftTab):
+			p.focus = paneChanges
 			m.mode = ModePreviewFiles
 		case key.Matches(msg, keys.Down):
 			vp.LineDown(1)
@@ -254,14 +448,17 @@ func (m Model) updatePreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	p := &m.preview
+	before := p.sel
 	switch {
 	case key.Matches(msg, keys.Esc):
 		m.mode = ModeList
 		m.preview = previewState{}
 		return m, nil
-	case key.Matches(msg, keys.Space), key.Matches(msg, keys.Enter):
-		return m.openPreviewDiff()
+	case key.Matches(msg, keys.Tab), key.Matches(msg, keys.ShiftTab), key.Matches(msg, keys.Enter), key.Matches(msg, keys.Space):
+		if len(p.files) > 0 {
+			p.focus = paneDiff
+		}
+		return m, nil
 	case key.Matches(msg, keys.Down):
 		p.sel++
 	case key.Matches(msg, keys.Up):
@@ -277,6 +474,9 @@ func (m Model) updatePreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	p.sel = max(min(p.sel, len(p.files)-1), 0)
 	p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(p.files))
+	if p.sel != before {
+		return m, m.debouncePreviewDiff()
+	}
 	return m, nil
 }
 
@@ -316,6 +516,9 @@ func fileLabel(f git.FileChange) string {
 
 // padTo truncates s to w cells and pads it with spaces to exactly w.
 func padTo(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
 	s = ansi.Truncate(s, w, "…")
 	return s + strings.Repeat(" ", max(w-lipgloss.Width(s), 0))
 }
@@ -326,52 +529,136 @@ func previewFileLine(f git.FileChange, w int) string {
 	return " " + letter + "  " + padTo(fileLabel(f), max(w-5, 0)) + " "
 }
 
-// previewBody is the inner lines of the window (excluding the border) and
-// the index of the selected line (-1 none).
-func (m Model) previewBody(iw, ih int) (body []string, sel int) {
+// commitLeftColumn renders the commit summary header and scrollable file list.
+func (m Model) commitLeftColumn(w, h int) []string {
 	p := m.preview
 	gray := floatMuted
-	sel = -1
-	body = make([]string, 0, ih)
-	rows := m.previewBodyHeight()
-	foot := m.previewFooter(ih)
+	lines := make([]string, 0, h)
+	lines = append(lines, m.previewHeader(w)...)
+	listRows := max(h-len(lines), 1)
+	switch {
+	case p.loading:
+		lines = append(lines, gray.Render(" "+m.spinning("loading…")))
+	case p.err != "":
+		lines = append(lines, " error: "+p.err)
+	case len(p.files) == 0:
+		lines = append(lines, gray.Render(" no changes"))
+	default:
+		off := visibleOffset(p.off, p.sel, listRows, len(p.files))
+		for i := off; i < min(off+listRows, len(p.files)); i++ {
+			row := padTo(previewFileLine(p.files[i], w), w)
+			if i == p.sel {
+				bg := colors.Bg5
+				if p.focus == paneDiff {
+					bg = colors.DimBg
+				}
+				row = withBg(row, bg)
+			}
+			lines = append(lines, row)
+		}
+	}
+	for len(lines) < h {
+		lines = append(lines, strings.Repeat(" ", max(w, 0)))
+	}
+	return lines[:h]
+}
 
-	if m.mode == ModePreviewDiff {
-		body = append(body, strings.Split(p.vp.View(), "\n")...)
-		if p.diffLoading && len(body) > 0 {
-			body[0] = " " + m.spinning("loading…")
+// previewRightColumn renders the right-hand diff preview box.
+func (m Model) previewRightColumn(w, h int) []string {
+	p := m.preview
+	vpLines := strings.Split(p.vp.View(), "\n")
+	if p.diffLoading && len(vpLines) > 0 {
+		vpLines[0] = " " + m.spinning("loading…")
+	}
+	if h < 3 || w < 4 {
+		out := make([]string, 0, h)
+		for i := 0; i < h; i++ {
+			l := ""
+			if i < len(vpLines) {
+				l = vpLines[i]
+			}
+			out = append(out, padTo(l, w))
+		}
+		return out
+	}
+	title := "Preview"
+	right := ""
+	if target, f, ok := m.selectedPreviewTarget(); ok {
+		title = f.Path
+		switch {
+		case p.commit == nil && target.Hash != "":
+			right = fmt.Sprintf("committed +%d −%d", f.Added, f.Deleted)
+		case target.Staged:
+			right = fmt.Sprintf("staged +%d −%d", f.Added, f.Deleted)
+		default:
+			right = fmt.Sprintf("+%d −%d", f.Added, f.Deleted)
+		}
+	}
+	borderHex, titleHex := colors.Bg5, colors.FgFloat
+	if p.focus == paneDiff {
+		borderHex, titleHex = colors.Yellow, colors.Yellow
+	}
+	return renderSubBox(title, right, vpLines, -1, w, h, borderHex, titleHex)
+}
+
+// previewFooterText renders the single-line contextual hint bar at the bottom.
+func (m Model) previewFooterText(iw int) string {
+	p := m.preview
+	var hint string
+	switch {
+	case p.commit == nil && p.focus == paneCommit:
+		hint = " enter commit · esc back to files"
+	case p.commit == nil && p.focus == paneDiff:
+		hint = " j/k scroll diff · ctrl+d/u page · tab next pane · c commit · p push · esc back"
+	case p.commit == nil:
+		hint = " j/k move · space stage/unstage · a stage all · tab pane · c commit · p push · esc close"
+	case p.focus == paneDiff:
+		hint = " j/k scroll diff · ctrl+d/u page · tab/esc back to files"
+	default:
+		hint = " j/k move · tab/enter scroll diff · esc close"
+	}
+	return floatMuted.Render(ansi.Truncate(hint, iw, "…"))
+}
+
+// previewBody renders the full inner area (iw × ih) of the preview window.
+func (m Model) previewBody(iw, ih int) []string {
+	bh := m.previewBodyHeight()
+	foot := m.previewFooterLines(ih)
+	leftW, rightW, split := m.previewColumns()
+
+	var body []string
+	if !split {
+		if m.preview.focus == paneDiff {
+			body = m.previewRightColumn(iw, bh)
+		} else if m.preview.commit == nil {
+			body = m.wipLeftColumn(iw, bh)
+		} else {
+			body = m.commitLeftColumn(iw, bh)
 		}
 	} else {
-		body = append(body, m.previewHeader(iw)...)
-		listRows := m.previewListRows()
-		switch {
-		case p.loading:
-			body = append(body, gray.Render(" "+m.spinning("loading…")))
-		case p.err != "":
-			body = append(body, " error: "+p.err)
-		case len(p.files) == 0:
-			body = append(body, gray.Render(" no changes"))
-		default:
-			off := visibleOffset(p.off, p.sel, listRows, len(p.files))
-			for i := off; i < min(off+listRows, len(p.files)); i++ {
-				if i == p.sel {
-					sel = len(body)
-				}
-				body = append(body, previewFileLine(p.files[i], iw))
+		var left []string
+		if m.preview.commit == nil {
+			left = m.wipLeftColumn(leftW, bh)
+		} else {
+			left = m.commitLeftColumn(leftW, bh)
+		}
+		right := m.previewRightColumn(rightW, bh)
+		body = make([]string, 0, bh)
+		for i := 0; i < bh; i++ {
+			l, r := "", ""
+			if i < len(left) {
+				l = left[i]
 			}
+			if i < len(right) {
+				r = right[i]
+			}
+			body = append(body, padTo(l, leftW)+" "+padTo(r, rightW))
 		}
 	}
-	for len(body) < rows {
-		body = append(body, "")
-	}
-	body = body[:rows]
 	if foot > 0 {
-		if foot == 2 {
-			body = append(body, "")
-		}
-		body = append(body, gray.Render(" esc back to list"))
+		body = append(body, m.previewFooterText(iw))
 	}
-	return body, sel
+	return body
 }
 
 func previewTotals(files []git.FileChange) (added, deleted int) {
@@ -382,18 +669,72 @@ func previewTotals(files []git.FileChange) (added, deleted int) {
 	return
 }
 
-// previewWindow is the floating preview: the file list or a file's diff.
+// previewWindow is the floating preview: split file quadrants + live diff.
 func (m Model) previewWindow() (floatWin, bool) {
 	x, y, w, h, ok := m.previewBox()
 	if !ok {
 		return floatWin{}, false
 	}
 	win := floatWin{title: m.preview.title, sel: -1, x: x, y: y, w: w, h: h}
-	if m.mode == ModePreviewDiff && m.preview.sel < len(m.preview.files) {
-		f := m.preview.files[m.preview.sel]
-		win.title = f.Path
-		win.right = fmt.Sprintf("+%d −%d", f.Added, f.Deleted)
-	}
-	win.body, win.sel = m.previewBody(w-2, h-2)
+	win.body = m.previewBody(w-2, h-2)
 	return win, true
+}
+
+// renderSubBox draws an inner rounded quadrant box of exact w × h cells.
+func renderSubBox(title, right string, body []string, sel int, w, h int, borderHex, titleHex string) []string {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	if w < 4 || h < 3 {
+		out := make([]string, 0, h)
+		for i := 0; i < h; i++ {
+			l := ""
+			if i < len(body) {
+				l = body[i]
+			}
+			l = padTo(l, w)
+			if i == sel {
+				l = withBg(l, colors.Bg5)
+			}
+			out = append(out, l)
+		}
+		return out
+	}
+	bd := lipgloss.RoundedBorder()
+	bStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(borderHex))
+	tStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(titleHex))
+	iw := w - 2
+	out := make([]string, 0, h)
+	out = append(out, subBorderTop(title, right, w, bd, bStyle, tStyle))
+	for i := 0; i < h-2; i++ {
+		l := ""
+		if i < len(body) {
+			l = body[i]
+		}
+		l = padTo(l, iw)
+		if i == sel {
+			l = withBg(l, colors.Bg5)
+		}
+		out = append(out, bStyle.Render(bd.Left)+l+bStyle.Render(bd.Right))
+	}
+	out = append(out, bStyle.Render(bd.BottomLeft+strings.Repeat(bd.Bottom, iw)+bd.BottomRight))
+	return out
+}
+
+func subBorderTop(title, right string, w int, bd lipgloss.Border, bStyle, tStyle lipgloss.Style) string {
+	inner := w - 2
+	if right != "" {
+		right = " " + right + " "
+		if lipgloss.Width(right)+4 > inner {
+			right = ""
+		}
+	}
+	title = ansi.Truncate(" "+title+" ", max(inner-lipgloss.Width(right)-1, 0), "…")
+	fill := max(inner-1-lipgloss.Width(title)-lipgloss.Width(right), 0)
+	rightRendered := ""
+	if right != "" {
+		rightRendered = floatMuted.Render(right)
+	}
+	return bStyle.Render(bd.TopLeft+bd.Top) + tStyle.Render(title) +
+		bStyle.Render(strings.Repeat(bd.Top, fill)) + rightRendered + bStyle.Render(bd.TopRight)
 }

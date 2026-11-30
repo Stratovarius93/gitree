@@ -28,10 +28,8 @@ func (m Model) busy() bool {
 	switch m.mode {
 	case ModeDetail:
 		return m.detail.loading
-	case ModePreviewFiles:
-		return m.preview.loading
-	case ModePreviewDiff:
-		return m.preview.diffLoading
+	case ModePreviewFiles, ModePreviewDiff:
+		return m.preview.loading || m.preview.diffLoading || m.preview.mutating || (m.preview.push != nil && m.preview.push.running)
 	case ModeBranchPicker:
 		return m.picker.loading
 	}

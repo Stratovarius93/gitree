@@ -199,6 +199,9 @@ func (m *Model) refreshPanels() tea.Cmd {
 		}
 		return m.loadDetail()
 	case ModePreviewFiles, ModePreviewDiff:
+		if m.preview.keepWIPOpen() {
+			return m.loadPreviewFiles(true)
+		}
 		if key != m.preview.key {
 			next, cmd := m.openPreview()
 			*m = next.(Model)
@@ -228,6 +231,9 @@ func (m *Model) syncPanels() tea.Cmd {
 		}
 		m.recomposeDetail()
 	case ModePreviewFiles, ModePreviewDiff:
+		if m.preview.keepWIPOpen() {
+			return nil
+		}
 		if key != m.preview.key {
 			next, cmd := m.openPreview()
 			*m = next.(Model)

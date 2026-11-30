@@ -69,7 +69,12 @@ func (m Model) quitKey(msg tea.KeyMsg) bool {
 		return true
 	}
 	switch m.mode {
-	case ModeList, ModeDetail, ModeHelp, ModePreviewFiles, ModePreviewDiff:
+	case ModePreviewFiles, ModePreviewDiff:
+		if m.preview.focus == paneCommit || m.preview.push != nil {
+			return false
+		}
+		return key.Matches(msg, keys.Quit)
+	case ModeList, ModeDetail, ModeHelp:
 		return key.Matches(msg, keys.Quit)
 	}
 	return false
