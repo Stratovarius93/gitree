@@ -207,3 +207,92 @@ func TestRemoteBranchExistsAndIsMerged(t *testing.T) {
 	c.Git("checkout", "-q", "main")
 	assert.False(t, repo.IsBranchMergedToHead("unmerged-br"))
 }
+
+func TestFolderDiffStageUnstageAndDiscardFiles(t *testing.T) {
+	noDelta(t)
+	tr := testutil.NewRepo(t)
+	tr.Commit("init", map[string]string{
+		"lib/features/checkout/a.dart": "void a() {}\n",
+		"lib/features/checkout/b.dart": "void b() {}\n",
+		"lib/other.dart":               "void other() {}\n",
+	})
+	r, err := Open(tr.Dir)
+	require.NoError(t, err)
+
+	// Modify tracked file and add untracked file inside lib/features/checkout
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "lib/features/checkout/a.dart"), []byte("void a() { print(1); }\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "lib/features/checkout/new_screen.dart"), []byte("class NewScreen {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "lib/other.dart"), []byte("void other() { print(2); }\n"), 0o644))
+
+	// Directory diff in UnstagedOnly includes both tracked and untracked changes under that dir, excluding lib/other.dart
+	dirDiff, err := r.Diff(DiffTarget{UnstagedOnly: true}, "lib/features/checkout", 100)
+	require.NoError(t, err)
+	plain := stripANSI(dirDiff)
+	assert.Contains(t, plain, "+void a() { print(1); }")
+	assert.Contains(t, plain, "+class NewScreen {}")
+	assert.NotContains(t, plain, "print(2)")
+
+	// StageFiles stages only the folder's files
+	unstaged, _, err := r.WorkingStatus()
+	require.NoError(t, err)
+	var folderFiles []FileChange
+	for _, f := range unstaged {
+		if filepath.ToSlash(filepath.Dir(f.Path)) == "lib/features/checkout" {
+			folderFiles = append(folderFiles, f)
+		}
+	}
+	require.Len(t, folderFiles, 2)
+	require.NoError(t, r.StageFiles(folderFiles))
+
+	unstaged, staged, err := r.WorkingStatus()
+	require.NoError(t, err)
+	require.Len(t, unstaged, 1)
+	assert.Equal(t, "lib/other.dart", unstaged[0].Path)
+	require.Len(t, staged, 2)
+
+	// Staged directory diff shows both staged files
+	stagedDirDiff, err := r.Diff(DiffTarget{Staged: true}, "lib/features/checkout", 100)
+	require.NoError(t, err)
+	assert.Contains(t, stripANSI(stagedDirDiff), "+void a() { print(1); }")
+	assert.Contains(t, stripANSI(stagedDirDiff), "+class NewScreen {}")
+
+	// UnstageFiles returns folder files to unstaged
+	require.NoError(t, r.UnstageFiles(staged))
+	unstaged, staged, err = r.WorkingStatus()
+	require.NoError(t, err)
+	assert.Empty(t, staged)
+	assert.Len(t, unstaged, 3)
+
+	// DiscardFiles (!staged) discards tracked edits and deletes untracked files in folder
+	folderFiles = nil
+	for _, f := range unstaged {
+		if filepath.ToSlash(filepath.Dir(f.Path)) == "lib/features/checkout" {
+			folderFiles = append(folderFiles, f)
+		}
+	}
+	require.NoError(t, r.DiscardFiles(folderFiles, false))
+	unstaged, staged, err = r.WorkingStatus()
+	require.NoError(t, err)
+	assert.Empty(t, staged)
+	require.Len(t, unstaged, 1)
+	assert.Equal(t, "lib/other.dart", unstaged[0].Path)
+	_, err = os.Stat(filepath.Join(tr.Dir, "lib/features/checkout/new_screen.dart"))
+	assert.True(t, os.IsNotExist(err))
+
+	// DiscardFiles (staged) discards staged modified + added files in a folder
+	require.NoError(t, os.MkdirAll(filepath.Join(tr.Dir, "lib/new_feat"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tr.Dir, "lib/new_feat/added.dart"), []byte("int x = 1;\n"), 0o644))
+	require.NoError(t, r.StageFiles([]FileChange{
+		{Status: 'M', Path: "lib/other.dart"},
+		{Status: '?', Path: "lib/new_feat/added.dart"},
+	}))
+	_, staged, err = r.WorkingStatus()
+	require.NoError(t, err)
+	require.Len(t, staged, 2)
+	require.NoError(t, r.DiscardFiles(staged, true))
+	files, err := r.WorkingFiles()
+	require.NoError(t, err)
+	assert.Empty(t, files)
+	_, err = os.Stat(filepath.Join(tr.Dir, "lib/new_feat"))
+	assert.True(t, os.IsNotExist(err), "empty parent directory is pruned")
+}

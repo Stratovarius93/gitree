@@ -2,7 +2,9 @@ package git
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -32,11 +34,17 @@ var DeltaArgs = []string{
 	"--file-style=#d8a657 bold", "--file-decoration-style=#665c54 ul",
 }
 
+// maxDirUntrackedDiffs bounds how many untracked files are diffed individually
+// when previewing a directory node.
+const maxDirUntrackedDiffs = 25
+
 // Diff returns the colored diff for a commit or the working tree, piped
-// through delta when available. path "" means the whole commit/working tree.
+// through delta when available. path "" means the whole commit/working tree;
+// path may also name a directory.
 func (r *Repo) Diff(t DiffTarget, path string, width int) (string, error) {
 	var raw string
 	var err error
+	isDir := path != "" && r.isDir(path)
 	switch {
 	case t.Hash != "":
 		args := []string{"--color=always", "-M"}
@@ -50,12 +58,23 @@ func (r *Repo) Diff(t DiffTarget, path string, width int) (string, error) {
 	case t.Staged:
 		args := appendPaths([]string{"diff", "--cached", "--color=always", "-M"}, path, t.OldPath)
 		raw, err = r.run(args...)
-	case path != "" && r.isUntracked(path):
+	case path != "" && !isDir && r.isUntracked(path):
 		// exit code 1 means "differences found"
 		raw, err = r.runAllow([]int{1}, "diff", "--no-index", "--color=always", "/dev/null", path)
 	case t.UnstagedOnly:
 		args := appendPaths([]string{"diff", "--color=always", "-M"}, path, t.OldPath)
 		raw, err = r.run(args...)
+		if err == nil && isDir {
+			for _, u := range r.untrackedUnder(path, maxDirUntrackedDiffs) {
+				uDiff, uErr := r.runAllow([]int{1}, "diff", "--no-index", "--color=always", "/dev/null", u)
+				if uErr == nil && uDiff != "" {
+					if raw != "" && !strings.HasSuffix(raw, "\n") {
+						raw += "\n"
+					}
+					raw += uDiff
+				}
+			}
+		}
 	default:
 		args := []string{"diff", "HEAD", "--color=always", "-M"}
 		args = appendPaths(args, path, t.OldPath)
@@ -81,9 +100,32 @@ func appendPaths(args []string, path, oldPath string) []string {
 	return args
 }
 
+func (r *Repo) isDir(path string) bool {
+	fi, err := os.Stat(filepath.Join(r.root, filepath.FromSlash(path)))
+	return err == nil && fi.IsDir()
+}
+
 func (r *Repo) isUntracked(path string) bool {
 	out, err := r.run("ls-files", "--others", "--exclude-standard", "--", path)
 	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func (r *Repo) untrackedUnder(dir string, limit int) []string {
+	out, err := r.run("ls-files", "--others", "--exclude-standard", "-z", "--", dir)
+	if err != nil || out == "" {
+		return nil
+	}
+	var files []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p == "" {
+			continue
+		}
+		files = append(files, p)
+		if len(files) >= limit {
+			break
+		}
+	}
+	return files
 }
 
 // runDelta pipes raw through delta; ok is false when delta is unavailable or fails.

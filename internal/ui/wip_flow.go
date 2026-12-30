@@ -83,11 +83,12 @@ func (p previewState) wipBottomLen() int {
 func (m *Model) clampWIPSelection() {
 	p := &m.preview
 	uRows, sRows := m.wipBoxListRows()
-	p.uSel = max(min(p.uSel, len(p.unstaged)-1), 0)
-	p.uOff = visibleOffset(p.uOff, p.uSel, uRows, len(p.unstaged))
-	bLen := p.wipBottomLen()
-	p.sSel = max(min(p.sSel, bLen-1), 0)
-	p.sOff = visibleOffset(p.sOff, p.sSel, sRows, bLen)
+	topLen := len(p.wipTopRows())
+	p.uSel = max(min(p.uSel, topLen-1), 0)
+	p.uOff = visibleOffset(p.uOff, p.uSel, uRows, topLen)
+	botLen := len(p.wipBottomRows())
+	p.sSel = max(min(p.sSel, botLen-1), 0)
+	p.sOff = visibleOffset(p.sOff, p.sSel, sRows, botLen)
 }
 
 // wipLayout computes the vertical heights of the left-column sections in // WIP:
@@ -142,6 +143,9 @@ func (m Model) wipActiveListRows() int {
 // modal is active.
 func (m Model) updateWIPPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := &m.preview
+	if isTreeToggleKey(msg) {
+		return m.togglePreviewTreeMode()
+	}
 	switch {
 	case key.Matches(msg, keys.Esc):
 		if p.focus == paneDiff {
@@ -195,6 +199,24 @@ func (m Model) updateWIPPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, keys.Space) {
 		return m.toggleStageSelected()
 	}
+
+	uRows, sRows := m.wipBoxListRows()
+	if p.focus == paneStaged {
+		if handled, diffChanged := applyTreeNavKey(p, p.wipBottomRows, &p.sSel, &p.sOff, sRows, collapseStaged, msg.String()); handled {
+			if diffChanged {
+				return m, m.debouncePreviewDiff()
+			}
+			return m, nil
+		}
+	} else {
+		if handled, diffChanged := applyTreeNavKey(p, p.wipTopRows, &p.uSel, &p.uOff, uRows, collapseUnstaged, msg.String()); handled {
+			if diffChanged {
+				return m, m.debouncePreviewDiff()
+			}
+			return m, nil
+		}
+	}
+
 	if key.Matches(msg, keys.Enter) {
 		if p.focus == paneStaged {
 			if len(p.staged) > 0 {
@@ -210,10 +232,9 @@ func (m Model) updateWIPPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	uRows, sRows := m.wipBoxListRows()
 	if p.focus == paneStaged {
 		before := p.sSel
-		n := p.wipBottomLen()
+		n := len(p.wipBottomRows())
 		switch {
 		case key.Matches(msg, keys.Down):
 			p.sSel++
@@ -238,7 +259,7 @@ func (m Model) updateWIPPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// paneChanges
 	before := p.uSel
-	n := len(p.unstaged)
+	n := len(p.wipTopRows())
 	switch {
 	case key.Matches(msg, keys.Down):
 		p.uSel++
@@ -319,10 +340,26 @@ func (m Model) toggleStageSelected() (tea.Model, tea.Cmd) {
 	}
 	repo := m.repo
 	if p.focus == paneChanges {
-		if p.uSel < 0 || p.uSel >= len(p.unstaged) {
+		rows := p.wipTopRows()
+		if p.uSel < 0 || p.uSel >= len(rows) {
 			return m, nil
 		}
-		f := p.unstaged[p.uSel]
+		row := rows[p.uSel]
+		if row.IsDir {
+			files := leafFiles(row.Files, leafUnstaged)
+			if len(files) == 0 {
+				return m, nil
+			}
+			nextFocus := previewPane(-1)
+			if len(files) >= len(p.unstaged) {
+				nextFocus = paneStaged
+			}
+			p.mutating = true
+			return m, func() tea.Msg {
+				return wipStageDoneMsg{focusPane: nextFocus, err: repo.StageFiles(files)}
+			}
+		}
+		f := row.Leaf.File
 		nextFocus := previewPane(-1)
 		if len(p.unstaged) == 1 {
 			nextFocus = paneStaged
@@ -334,10 +371,29 @@ func (m Model) toggleStageSelected() (tea.Model, tea.Cmd) {
 		}
 	}
 	if p.focus == paneStaged {
-		if p.sSel < 0 || p.sSel >= len(p.staged) {
+		rows := p.wipBottomRows()
+		if p.sSel < 0 || p.sSel >= len(rows) {
+			return m, nil
+		}
+		row := rows[p.sSel]
+		if row.IsDir {
+			files := leafFiles(row.Files, leafStaged)
+			if len(files) == 0 {
+				return m, nil
+			}
+			nextFocus := previewPane(-1)
+			if len(files) >= len(p.staged) && len(p.committed) == 0 {
+				nextFocus = paneChanges
+			}
+			p.mutating = true
+			return m, func() tea.Msg {
+				return wipStageDoneMsg{focusPane: nextFocus, err: repo.UnstageFiles(files)}
+			}
+		}
+		if row.Leaf.Kind != leafStaged {
 			return m, nil // committed items cannot be unstaged with space
 		}
-		f := p.staged[p.sSel]
+		f := row.Leaf.File
 		nextFocus := previewPane(-1)
 		if len(p.staged) == 1 && len(p.committed) == 0 {
 			nextFocus = paneChanges
@@ -531,21 +587,6 @@ func (m Model) updateWIPPushModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// wipStagedFileLine renders a staged (uncommitted) file row in green accent.
-func wipStagedFileLine(f git.FileChange, w int) string {
-	greenBold := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colors.Green))
-	green := lipgloss.NewStyle().Foreground(lipgloss.Color(colors.Green))
-	return " " + greenBold.Render(string(f.Status)) + "  " + green.Render(padTo(fileLabel(f), max(w-5, 0))) + " "
-}
-
-// wipCommittedFileLine renders a committed file ready for push in a distinct
-// color (committedColor) with a checkmark icon.
-func wipCommittedFileLine(cf committedFile, w int) string {
-	readyBold := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(committedColor))
-	ready := lipgloss.NewStyle().Foreground(lipgloss.Color(committedColor))
-	return " " + readyBold.Render("✓") + "  " + ready.Render(padTo(fileLabel(cf.File), max(w-5, 0))) + " "
-}
-
 // wipLeftColumn renders the left half of // WIP: optional 2-line summary,
 // Changes quadrant, Staged / Ready-to-push quadrant, and Commit message box.
 func (m Model) wipLeftColumn(w, h int) []string {
@@ -648,37 +689,33 @@ func (m Model) wipTopLines(iw, rows int) ([]string, int) {
 	case len(p.unstaged) == 0:
 		return []string{gray.Render(" no unstaged changes")}, -1
 	}
-	off := visibleOffset(p.uOff, p.uSel, rows, len(p.unstaged))
+	topRows := p.wipTopRows()
+	off := visibleOffset(p.uOff, p.uSel, rows, len(topRows))
 	lines := make([]string, 0, rows)
 	sel := -1
-	for i := off; i < min(off+rows, len(p.unstaged)); i++ {
+	for i := off; i < min(off+rows, len(topRows)); i++ {
 		if i == p.uSel {
 			sel = len(lines)
 		}
-		lines = append(lines, previewFileLine(p.unstaged[i], iw))
+		lines = append(lines, renderTreeRow(topRows[i], iw))
 	}
 	return lines, sel
 }
 
 func (m Model) wipBottomLines(iw, rows int) ([]string, int) {
 	p := m.preview
-	total := p.wipBottomLen()
-	if total == 0 {
+	if p.wipBottomLen() == 0 {
 		return []string{floatMuted.Render(" press space on a file to git add")}, -1
 	}
-	off := visibleOffset(p.sOff, p.sSel, rows, total)
+	botRows := p.wipBottomRows()
+	off := visibleOffset(p.sOff, p.sSel, rows, len(botRows))
 	lines := make([]string, 0, rows)
 	sel := -1
-	for i := off; i < min(off+rows, total); i++ {
+	for i := off; i < min(off+rows, len(botRows)); i++ {
 		if i == p.sSel {
 			sel = len(lines)
 		}
-		if i < len(p.staged) {
-			lines = append(lines, wipStagedFileLine(p.staged[i], iw))
-		} else {
-			cf := p.committed[i-len(p.staged)]
-			lines = append(lines, wipCommittedFileLine(cf, iw))
-		}
+		lines = append(lines, renderTreeRow(botRows[i], iw))
 	}
 	return lines, sel
 }
@@ -753,10 +790,33 @@ func (m Model) askWIPDiscardSelected() (tea.Model, tea.Cmd) {
 	}
 	repo := m.repo
 	if p.focus == paneChanges {
-		if p.uSel < 0 || p.uSel >= len(p.unstaged) {
+		rows := p.wipTopRows()
+		if p.uSel < 0 || p.uSel >= len(rows) {
 			return m, nil
 		}
-		f := p.unstaged[p.uSel]
+		row := rows[p.uSel]
+		if row.IsDir {
+			files := leafFiles(row.Files, leafUnstaged)
+			if len(files) == 0 {
+				return m, nil
+			}
+			nextFocus := previewPane(-1)
+			if len(files) >= len(p.unstaged) && p.wipBottomLen() > 0 {
+				nextFocus = paneStaged
+			}
+			p.confirm = &wipConfirmState{
+				title: "Discard folder changes",
+				text:  fmt.Sprintf("Discard/delete unstaged changes to %s in %s/? This cannot be undone.", plural(len(files), "file"), git.SanitizeLine(row.Path)),
+				run: func(m Model) (Model, tea.Cmd) {
+					m.preview.mutating = true
+					return m, func() tea.Msg {
+						return wipStageDoneMsg{focusPane: nextFocus, err: repo.DiscardFiles(files, false)}
+					}
+				},
+			}
+			return m, nil
+		}
+		f := row.Leaf.File
 		title := "Discard changes"
 		text := "Discard unstaged changes to " + git.SanitizeLine(fileLabel(f)) + "?"
 		if f.Status == '?' {
@@ -780,8 +840,39 @@ func (m Model) askWIPDiscardSelected() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if p.focus == paneStaged {
-		if p.sSel >= 0 && p.sSel < len(p.staged) {
-			f := p.staged[p.sSel]
+		rows := p.wipBottomRows()
+		if p.sSel < 0 || p.sSel >= len(rows) {
+			return m, nil
+		}
+		row := rows[p.sSel]
+		if row.IsDir {
+			stagedFiles := leafFiles(row.Files, leafStaged)
+			if len(stagedFiles) > 0 {
+				nextFocus := previewPane(-1)
+				if len(stagedFiles) >= len(p.staged) && len(p.committed) == 0 && len(p.unstaged) > 0 {
+					nextFocus = paneChanges
+				}
+				p.confirm = &wipConfirmState{
+					title: "Discard staged folder changes",
+					text:  fmt.Sprintf("Discard staged changes to %s in %s/? This cannot be undone.", plural(len(stagedFiles), "file"), git.SanitizeLine(row.Path)),
+					run: func(m Model) (Model, tea.Cmd) {
+						m.preview.mutating = true
+						return m, func() tea.Msg {
+							return wipStageDoneMsg{focusPane: nextFocus, err: repo.DiscardFiles(stagedFiles, true)}
+						}
+					},
+				}
+				return m, nil
+			}
+			p.confirm = &wipConfirmState{
+				title: "Already committed",
+				text:  "These files are already committed locally. Close // WIP and use x → Reset or Revert on the commit graph to undo a commit.",
+				info:  true,
+			}
+			return m, nil
+		}
+		if row.Leaf.Kind == leafStaged {
+			f := row.Leaf.File
 			nextFocus := previewPane(-1)
 			if len(p.staged) == 1 && len(p.committed) == 0 && len(p.unstaged) > 0 {
 				nextFocus = paneChanges
@@ -798,14 +889,12 @@ func (m Model) askWIPDiscardSelected() (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if p.sSel >= len(p.staged) && p.sSel < p.wipBottomLen() {
-			p.confirm = &wipConfirmState{
-				title: "Already committed",
-				text:  "This file is already committed locally. Close // WIP and use x → Reset or Revert on the commit graph to undo a commit.",
-				info:  true,
-			}
-			return m, nil
+		p.confirm = &wipConfirmState{
+			title: "Already committed",
+			text:  "This file is already committed locally. Close // WIP and use x → Reset or Revert on the commit graph to undo a commit.",
+			info:  true,
 		}
+		return m, nil
 	}
 	return m, nil
 }

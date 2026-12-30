@@ -87,6 +87,9 @@ type previewState struct {
 	push         *wipPushState
 	confirm      *wipConfirmState
 
+	collapsed map[string]bool // collapsed directory paths per pane prefix
+	flatView  bool            // false: Lazygit directory tree; true: flat path list
+
 	vp          viewport.Model // live diff of the selected file
 	diffLoading bool
 	diffSeq     int
@@ -190,6 +193,7 @@ func (m Model) openPreview() (tea.Model, tea.Cmd) {
 		focus:        paneChanges,
 		lastListPane: paneChanges,
 		commitInput:  newWIPCommitInput(),
+		collapsed:    make(map[string]bool),
 		diffSeq:      1,
 	}
 	if r.Commit != nil {
@@ -271,50 +275,99 @@ func (m Model) onPreviewFiles(msg previewFilesMsg) (tea.Model, tea.Cmd) {
 		m.clampWIPSelection()
 		return m, m.loadPreviewDiffNow()
 	}
+	rows := p.commitRows()
 	if msg.refresh {
-		p.sel = max(min(p.sel, len(p.files)-1), 0)
-		p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(p.files))
+		p.sel = max(min(p.sel, len(rows)-1), 0)
+		p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(rows))
 	} else {
 		p.sel, p.off = 0, 0
 	}
 	return m, m.loadPreviewDiffNow()
 }
 
-// selectedPreviewTarget identifies what file and git diff target the right
-// preview quadrant should display right now.
-func (m Model) selectedPreviewTarget() (git.DiffTarget, git.FileChange, bool) {
+// selectedTreeRow returns the currently active treeRow in whichever list pane
+// drives the right-hand diff preview.
+func (m Model) selectedTreeRow() (treeRow, bool) {
 	p := m.preview
 	if p.commit != nil {
-		if p.sel < 0 || p.sel >= len(p.files) {
-			return git.DiffTarget{}, git.FileChange{}, false
+		rows := p.commitRows()
+		if p.sel < 0 || p.sel >= len(rows) {
+			return treeRow{}, false
 		}
-		f := p.files[p.sel]
-		return git.DiffTarget{Hash: p.commit.Hash, OldPath: f.OldPath}, f, true
+		return rows[p.sel], true
 	}
 	pane := p.lastListPane
 	if pane != paneChanges && pane != paneStaged {
 		pane = paneChanges
 	}
 	if pane == paneChanges {
-		if p.uSel >= 0 && p.uSel < len(p.unstaged) {
-			f := p.unstaged[p.uSel]
-			return git.DiffTarget{UnstagedOnly: true, OldPath: f.OldPath}, f, true
+		topRows := p.wipTopRows()
+		if p.uSel >= 0 && p.uSel < len(topRows) {
+			return topRows[p.uSel], true
 		}
 		if p.wipBottomLen() > 0 {
 			pane = paneStaged
 		} else {
-			return git.DiffTarget{}, git.FileChange{}, false
+			return treeRow{}, false
 		}
 	}
-	if p.sSel >= 0 && p.sSel < len(p.staged) {
-		f := p.staged[p.sSel]
-		return git.DiffTarget{Staged: true, OldPath: f.OldPath}, f, true
+	botRows := p.wipBottomRows()
+	if p.sSel >= 0 && p.sSel < len(botRows) {
+		return botRows[p.sSel], true
 	}
-	if idx := p.sSel - len(p.staged); idx >= 0 && idx < len(p.committed) {
-		cf := p.committed[idx]
-		return git.DiffTarget{Hash: cf.CommitHash, OldPath: cf.File.OldPath}, cf.File, true
+	return treeRow{}, false
+}
+
+func targetForTreeRow(row treeRow, commitHash string) (git.DiffTarget, git.FileChange, bool) {
+	if !row.IsDir {
+		f := row.Leaf.File
+		switch row.Leaf.Kind {
+		case leafCommit:
+			return git.DiffTarget{Hash: commitHash, OldPath: f.OldPath}, f, true
+		case leafUnstaged:
+			return git.DiffTarget{UnstagedOnly: true, OldPath: f.OldPath}, f, true
+		case leafStaged:
+			return git.DiffTarget{Staged: true, OldPath: f.OldPath}, f, true
+		case leafCommitted:
+			return git.DiffTarget{Hash: row.Leaf.CommitHash, OldPath: f.OldPath}, f, true
+		}
+		return git.DiffTarget{}, git.FileChange{}, false
+	}
+	added, deleted := sumLeafStats(row.Files)
+	f := git.FileChange{Path: row.Path, Added: added, Deleted: deleted}
+	if commitHash != "" {
+		return git.DiffTarget{Hash: commitHash}, f, true
+	}
+	for _, l := range row.Files {
+		if l.Kind == leafUnstaged {
+			return git.DiffTarget{UnstagedOnly: true}, f, true
+		}
+	}
+	for _, l := range row.Files {
+		if l.Kind == leafStaged {
+			return git.DiffTarget{Staged: true}, f, true
+		}
+	}
+	for _, l := range row.Files {
+		if l.CommitHash != "" {
+			return git.DiffTarget{Hash: l.CommitHash}, f, true
+		}
 	}
 	return git.DiffTarget{}, git.FileChange{}, false
+}
+
+// selectedPreviewTarget identifies what file or folder and git diff target the
+// right preview quadrant should display right now.
+func (m Model) selectedPreviewTarget() (git.DiffTarget, git.FileChange, bool) {
+	row, ok := m.selectedTreeRow()
+	if !ok {
+		return git.DiffTarget{}, git.FileChange{}, false
+	}
+	commitHash := ""
+	if m.preview.commit != nil {
+		commitHash = m.preview.commit.Hash
+	}
+	return targetForTreeRow(row, commitHash)
 }
 
 // loadPreviewDiffNow resets the diff viewport and immediately fetches the diff
@@ -426,8 +479,135 @@ func (m Model) updatePreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.updateCommitPreview(msg)
 }
 
+func isTreeToggleKey(msg tea.KeyMsg) bool {
+	s := msg.String()
+	return s == "`" || s == "t"
+}
+
+func targetLeafAt(rows []treeRow, sel int) (string, treeLeafKind) {
+	if sel < 0 || sel >= len(rows) {
+		return "", 0
+	}
+	r := rows[sel]
+	if !r.IsDir {
+		return r.Path, r.Leaf.Kind
+	}
+	if len(r.Files) > 0 {
+		return r.Files[0].File.Path, r.Files[0].Kind
+	}
+	return "", 0
+}
+
+func (m Model) togglePreviewTreeMode() (tea.Model, tea.Cmd) {
+	p := &m.preview
+	if p.commit != nil {
+		tPath, tKind := targetLeafAt(p.commitRows(), p.sel)
+		p.flatView = !p.flatView
+		if !p.flatView && tPath != "" {
+			p.expandAncestors(collapseCommit, tPath)
+		}
+		rows := p.commitRows()
+		if idx := indexOfTreePath(rows, tPath, false, tKind); idx >= 0 {
+			p.sel = idx
+		} else {
+			p.sel = max(min(p.sel, len(rows)-1), 0)
+		}
+		p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(rows))
+		return m, m.loadPreviewDiffNow()
+	}
+
+	uPath, uKind := targetLeafAt(p.wipTopRows(), p.uSel)
+	sPath, sKind := targetLeafAt(p.wipBottomRows(), p.sSel)
+	p.flatView = !p.flatView
+	if !p.flatView {
+		p.expandAncestors(collapseUnstaged, uPath)
+		p.expandAncestors(collapseStaged, sPath)
+	}
+	uRows, sRows := m.wipBoxListRows()
+	topRows := p.wipTopRows()
+	if idx := indexOfTreePath(topRows, uPath, false, uKind); idx >= 0 {
+		p.uSel = idx
+	} else {
+		p.uSel = max(min(p.uSel, len(topRows)-1), 0)
+	}
+	p.uOff = visibleOffset(p.uOff, p.uSel, uRows, len(topRows))
+
+	botRows := p.wipBottomRows()
+	if idx := indexOfTreePath(botRows, sPath, false, sKind); idx >= 0 {
+		p.sSel = idx
+	} else {
+		p.sSel = max(min(p.sSel, len(botRows)-1), 0)
+	}
+	p.sOff = visibleOffset(p.sOff, p.sSel, sRows, len(botRows))
+	return m, m.loadPreviewDiffNow()
+}
+
+func applyTreeNavKey(p *previewState, buildRows func() []treeRow, sel, off *int, listRows int, prefix, keyStr string) (handled, diffChanged bool) {
+	if p.flatView {
+		return false, false
+	}
+	rows := buildRows()
+	if *sel < 0 || *sel >= len(rows) {
+		return false, false
+	}
+	cur := rows[*sel]
+	switch keyStr {
+	case "enter":
+		if !cur.IsDir {
+			return false, false
+		}
+		p.setCollapsed(prefix, cur.Path, !cur.Collapsed)
+		newRows := buildRows()
+		if idx := indexOfTreePath(newRows, cur.Path, true, 0); idx >= 0 {
+			*sel = idx
+		}
+		*sel = max(min(*sel, len(newRows)-1), 0)
+		*off = visibleOffset(*off, *sel, listRows, len(newRows))
+		return true, false
+	case "l", "right":
+		if cur.IsDir && cur.Collapsed {
+			p.setCollapsed(prefix, cur.Path, false)
+			newRows := buildRows()
+			if idx := indexOfTreePath(newRows, cur.Path, true, 0); idx >= 0 {
+				*sel = idx
+			}
+			*off = visibleOffset(*off, *sel, listRows, len(newRows))
+			return true, false
+		}
+		if cur.IsDir && !cur.Collapsed && *sel+1 < len(rows) {
+			*sel++
+			*off = visibleOffset(*off, *sel, listRows, len(rows))
+			return true, true
+		}
+		return true, false
+	case "h", "left":
+		if cur.IsDir && !cur.Collapsed {
+			p.setCollapsed(prefix, cur.Path, true)
+			newRows := buildRows()
+			if idx := indexOfTreePath(newRows, cur.Path, true, 0); idx >= 0 {
+				*sel = idx
+			}
+			*sel = max(min(*sel, len(newRows)-1), 0)
+			*off = visibleOffset(*off, *sel, listRows, len(newRows))
+			return true, false
+		}
+		if cur.ParentPath != "" {
+			if idx := indexOfTreePath(rows, cur.ParentPath, true, 0); idx >= 0 && idx != *sel {
+				*sel = idx
+				*off = visibleOffset(*off, *sel, listRows, len(rows))
+				return true, true
+			}
+		}
+		return true, false
+	}
+	return false, false
+}
+
 func (m Model) updateCommitPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := &m.preview
+	if isTreeToggleKey(msg) {
+		return m.togglePreviewTreeMode()
+	}
 	if p.focus == paneDiff || m.mode == ModePreviewDiff {
 		vp := &p.vp
 		switch {
@@ -452,6 +632,16 @@ func (m Model) updateCommitPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+
+	listRows := m.previewListRows()
+	if handled, diffChanged := applyTreeNavKey(p, p.commitRows, &p.sel, &p.off, listRows, collapseCommit, msg.String()); handled {
+		if diffChanged {
+			return m, m.debouncePreviewDiff()
+		}
+		return m, nil
+	}
+
+	rows := p.commitRows()
 	before := p.sel
 	switch {
 	case key.Matches(msg, keys.Esc):
@@ -459,7 +649,7 @@ func (m Model) updateCommitPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.preview = previewState{}
 		return m, nil
 	case key.Matches(msg, keys.Tab), key.Matches(msg, keys.ShiftTab), key.Matches(msg, keys.Enter), key.Matches(msg, keys.Space):
-		if len(p.files) > 0 {
+		if len(rows) > 0 {
 			p.focus = paneDiff
 		}
 		return m, nil
@@ -470,14 +660,14 @@ func (m Model) updateCommitPreview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Top):
 		p.sel = 0
 	case key.Matches(msg, keys.Bottom):
-		p.sel = len(p.files) - 1
+		p.sel = len(rows) - 1
 	case key.Matches(msg, keys.HalfDown):
-		p.sel += max(m.previewListRows()/2, 1)
+		p.sel += max(listRows/2, 1)
 	case key.Matches(msg, keys.HalfUp):
-		p.sel -= max(m.previewListRows()/2, 1)
+		p.sel -= max(listRows/2, 1)
 	}
-	p.sel = max(min(p.sel, len(p.files)-1), 0)
-	p.off = visibleOffset(p.off, p.sel, m.previewListRows(), len(p.files))
+	p.sel = max(min(p.sel, len(rows)-1), 0)
+	p.off = visibleOffset(p.off, p.sel, listRows, len(rows))
 	if p.sel != before {
 		return m, m.debouncePreviewDiff()
 	}
@@ -527,13 +717,7 @@ func padTo(s string, w int) string {
 	return s + strings.Repeat(" ", max(w-lipgloss.Width(s), 0))
 }
 
-// previewFileLine renders one row of the file list, w cells wide.
-func previewFileLine(f git.FileChange, w int) string {
-	letter := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(statusColor(f.Status))).Render(string(f.Status))
-	return " " + letter + "  " + padTo(fileLabel(f), max(w-5, 0)) + " "
-}
-
-// commitLeftColumn renders the commit summary header and scrollable file list.
+// commitLeftColumn renders the commit summary header and scrollable file tree.
 func (m Model) commitLeftColumn(w, h int) []string {
 	p := m.preview
 	gray := floatMuted
@@ -548,9 +732,10 @@ func (m Model) commitLeftColumn(w, h int) []string {
 	case len(p.files) == 0:
 		lines = append(lines, gray.Render(" no changes"))
 	default:
-		off := visibleOffset(p.off, p.sel, listRows, len(p.files))
-		for i := off; i < min(off+listRows, len(p.files)); i++ {
-			row := padTo(previewFileLine(p.files[i], w), w)
+		rows := p.commitRows()
+		off := visibleOffset(p.off, p.sel, listRows, len(rows))
+		for i := off; i < min(off+listRows, len(rows)); i++ {
+			row := renderTreeRow(rows[i], w)
 			if i == p.sel {
 				bg := colors.Bg5
 				if p.focus == paneDiff {
@@ -589,6 +774,9 @@ func (m Model) previewRightColumn(w, h int) []string {
 	right := ""
 	if target, f, ok := m.selectedPreviewTarget(); ok {
 		title = f.Path
+		if selRow, rok := m.selectedTreeRow(); rok && selRow.IsDir {
+			title = f.Path + "/"
+		}
 		switch {
 		case p.commit == nil && target.Hash != "":
 			right = fmt.Sprintf("committed +%d −%d", f.Added, f.Deleted)
@@ -615,11 +803,11 @@ func (m Model) previewFooterText(iw int) string {
 	case p.commit == nil && p.focus == paneDiff:
 		hint = " j/k scroll diff · ctrl+d/u page · tab next pane · c commit · p push · esc back"
 	case p.commit == nil:
-		hint = " j/k move · space stage · a all · d/D discard · tab pane · c commit · p push · esc close"
+		hint = " j/k move · enter/h/l fold · space stage · a all · d/D discard · ` tree/flat · tab pane · c commit · p push · esc close"
 	case p.focus == paneDiff:
 		hint = " j/k scroll diff · ctrl+d/u page · tab/esc back to files"
 	default:
-		hint = " j/k move · tab/enter scroll diff · esc close"
+		hint = " j/k move · enter/h/l fold · ` tree/flat · tab scroll diff · esc close"
 	}
 	return floatMuted.Render(ansi.Truncate(hint, iw, "…"))
 }

@@ -39,10 +39,12 @@ func helpLines() []string {
 		" "+bold.Render(padTo("L", helpKeyWidth))+" Open lazygit (commit, stash, finish an operation)",
 		" "+bold.Render(padTo("P b c f", helpKeyWidth))+" Push · find a branch · check out · fetch")
 	lines = append(lines, "", bold.Render(" // WIP & Preview (space)"), "",
-		" "+bold.Render(padTo("j/k", helpKeyWidth))+" Move cursor and preview file diff on the right",
+		" "+bold.Render(padTo("j/k", helpKeyWidth))+" Move cursor and preview file or folder diff on the right",
+		" "+bold.Render(padTo("enter", helpKeyWidth))+" Collapse or expand selected folder (or h/l · ←/→)",
+		" "+bold.Render(padTo("` / t", helpKeyWidth))+" Toggle Lazygit directory tree / flat path list",
 		" "+bold.Render(padTo("tab", helpKeyWidth))+" Switch between Changes, Staged, and Diff scroll",
-		" "+bold.Render(padTo("space/a", helpKeyWidth))+" Stage or unstage selected file / all files (in // WIP)",
-		" "+bold.Render(padTo("d / D", helpKeyWidth))+" Discard/delete selected file or all changes (in // WIP)",
+		" "+bold.Render(padTo("space/a", helpKeyWidth))+" Stage or unstage selected file/folder or all (in // WIP)",
+		" "+bold.Render(padTo("d / D", helpKeyWidth))+" Discard/delete selected file/folder or all changes (in // WIP)",
 		" "+bold.Render(padTo("c / p", helpKeyWidth))+" Write commit message (enter commits) · push with log")
 	lines = append(lines, "", bold.Render(" PR icons"), "")
 	for _, e := range prLegend {

@@ -36,6 +36,42 @@ func (r *Repo) safeWorktreePath(rel string) (string, error) {
 	return filepath.Join(r.root, clean), nil
 }
 
+func (r *Repo) pruneEmptyParents(rel string) {
+	abs, err := r.safeWorktreePath(rel)
+	if err != nil {
+		return
+	}
+	rootClean := filepath.Clean(r.root)
+	for dir := filepath.Dir(abs); dir != rootClean && strings.HasPrefix(dir, rootClean+string(filepath.Separator)); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			break
+		}
+	}
+}
+
+const gitPathBatchSize = 200
+
+func collectFilePaths(files []FileChange) []string {
+	seen := make(map[string]struct{}, len(files)*2)
+	var paths []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+	}
+	for _, f := range files {
+		add(f.Path)
+		if f.OldPath != "" && f.OldPath != f.Path {
+			add(f.OldPath)
+		}
+	}
+	return paths
+}
+
 // StageFile stages changes for path (and oldPath when staging a rename).
 func (r *Repo) StageFile(path, oldPath string) error {
 	if path == "" {
@@ -46,6 +82,19 @@ func (r *Repo) StageFile(path, oldPath string) error {
 		args = append(args, oldPath)
 	}
 	return r.mutate("add "+path, args...)
+}
+
+// StageFiles stages all provided file changes (and rename sources) in batches.
+func (r *Repo) StageFiles(files []FileChange) error {
+	paths := collectFilePaths(files)
+	for i := 0; i < len(paths); i += gitPathBatchSize {
+		chunk := paths[i:min(i+gitPathBatchSize, len(paths))]
+		args := append([]string{"add", "-A", "--"}, chunk...)
+		if err := r.mutate("add files", args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UnstageFile removes path (and oldPath for a staged rename) from the index,
@@ -61,11 +110,36 @@ func (r *Repo) UnstageFile(path, oldPath string) error {
 		}
 		return r.mutate("reset "+path, args...)
 	}
-	args := []string{"rm", "-q", "--cached", "-f", "--", path}
+	args := []string{"rm", "-q", "-r", "--cached", "-f", "--", path}
 	if oldPath != "" && oldPath != path {
 		args = append(args, oldPath)
 	}
 	return r.mutate("rm --cached "+path, args...)
+}
+
+// UnstageFiles removes all provided file changes from the index in batches,
+// keeping working tree files intact.
+func (r *Repo) UnstageFiles(files []FileChange) error {
+	paths := collectFilePaths(files)
+	if len(paths) == 0 {
+		return nil
+	}
+	hasHead := r.hasHead()
+	for i := 0; i < len(paths); i += gitPathBatchSize {
+		chunk := paths[i:min(i+gitPathBatchSize, len(paths))]
+		if hasHead {
+			args := append([]string{"reset", "-q", "HEAD", "--"}, chunk...)
+			if err := r.mutate("reset files", args...); err != nil {
+				return err
+			}
+		} else {
+			args := append([]string{"rm", "-q", "-r", "--cached", "-f", "--ignore-unmatch", "--"}, chunk...)
+			if err := r.mutate("rm --cached files", args...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // StageAll stages all tracked and untracked changes (`git add -A`).
@@ -93,7 +167,11 @@ func (r *Repo) DiscardUnstaged(f FileChange) error {
 		if err != nil {
 			return err
 		}
-		return os.RemoveAll(abs)
+		if err := os.RemoveAll(abs); err != nil {
+			return err
+		}
+		r.pruneEmptyParents(f.Path)
+		return nil
 	}
 	return r.mutate("checkout "+f.Path, "checkout", "--", f.Path)
 }
@@ -105,7 +183,11 @@ func (r *Repo) DiscardStaged(f FileChange) error {
 		return errors.New("empty file path")
 	}
 	if !r.hasHead() {
-		return r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path)
+		if err := r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path); err != nil {
+			return err
+		}
+		r.pruneEmptyParents(f.Path)
+		return nil
 	}
 	if f.Status == 'R' && f.OldPath != "" && f.OldPath != f.Path {
 		if err := r.mutate("reset "+f.Path, "reset", "-q", "HEAD", "--", f.Path, f.OldPath); err != nil {
@@ -117,13 +199,110 @@ func (r *Repo) DiscardStaged(f FileChange) error {
 			}
 		} else if abs, err := r.safeWorktreePath(f.Path); err == nil {
 			_ = os.RemoveAll(abs)
+			r.pruneEmptyParents(f.Path)
 		}
 		return r.mutate("checkout "+f.OldPath, "checkout", "HEAD", "--", f.OldPath)
 	}
 	if !r.inHead(f.Path) {
-		return r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path)
+		if err := r.mutate("rm -f "+f.Path, "rm", "-q", "-f", "--", f.Path); err != nil {
+			return err
+		}
+		r.pruneEmptyParents(f.Path)
+		return nil
 	}
 	return r.mutate("checkout HEAD "+f.Path, "checkout", "HEAD", "--", f.Path)
+}
+
+// DiscardFiles discards a slice of either unstaged (!staged) or staged changes
+// (such as all changed files under a folder node).
+func (r *Repo) DiscardFiles(files []FileChange, staged bool) error {
+	if len(files) == 0 {
+		return nil
+	}
+	if !staged {
+		var tracked []string
+		seen := make(map[string]struct{}, len(files))
+		for _, f := range files {
+			if f.Path == "" {
+				continue
+			}
+			if f.Status == '?' {
+				if err := r.DiscardUnstaged(f); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, ok := seen[f.Path]; !ok {
+				seen[f.Path] = struct{}{}
+				tracked = append(tracked, f.Path)
+			}
+		}
+		for i := 0; i < len(tracked); i += gitPathBatchSize {
+			chunk := tracked[i:min(i+gitPathBatchSize, len(tracked))]
+			args := append([]string{"checkout", "--"}, chunk...)
+			if err := r.mutate("checkout files", args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !r.hasHead() {
+		var paths []string
+		for _, f := range files {
+			if f.Path != "" {
+				paths = append(paths, f.Path)
+			}
+		}
+		for i := 0; i < len(paths); i += gitPathBatchSize {
+			chunk := paths[i:min(i+gitPathBatchSize, len(paths))]
+			args := append([]string{"rm", "-q", "-f", "--ignore-unmatch", "--"}, chunk...)
+			if err := r.mutate("rm -f files", args...); err != nil {
+				return err
+			}
+		}
+		for _, p := range paths {
+			r.pruneEmptyParents(p)
+		}
+		return nil
+	}
+	var checkoutPaths, rmPaths []string
+	for _, f := range files {
+		if f.Path == "" {
+			continue
+		}
+		switch {
+		case f.Status == 'R' && f.OldPath != "" && f.OldPath != f.Path:
+			if err := r.DiscardStaged(f); err != nil {
+				return err
+			}
+		case f.Status == 'M' || f.Status == 'D':
+			checkoutPaths = append(checkoutPaths, f.Path)
+		case f.Status == 'A':
+			rmPaths = append(rmPaths, f.Path)
+		default:
+			if err := r.DiscardStaged(f); err != nil {
+				return err
+			}
+		}
+	}
+	for i := 0; i < len(rmPaths); i += gitPathBatchSize {
+		chunk := rmPaths[i:min(i+gitPathBatchSize, len(rmPaths))]
+		args := append([]string{"rm", "-q", "-f", "--"}, chunk...)
+		if err := r.mutate("rm -f files", args...); err != nil {
+			return err
+		}
+	}
+	for _, p := range rmPaths {
+		r.pruneEmptyParents(p)
+	}
+	for i := 0; i < len(checkoutPaths); i += gitPathBatchSize {
+		chunk := checkoutPaths[i:min(i+gitPathBatchSize, len(checkoutPaths))]
+		args := append([]string{"checkout", "HEAD", "--"}, chunk...)
+		if err := r.mutate("checkout HEAD files", args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DiscardAll discards all staged, unstaged, and untracked changes in the
